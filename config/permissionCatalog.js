@@ -1,4 +1,4 @@
-export const PERMISSION_CATALOG_VERSION = 13;
+export const PERMISSION_CATALOG_VERSION = 14;
 
 export const PERMISSIONS = Object.freeze({
   ROLE_PERMISSIONS_MANAGE: "system.role_permissions.manage",
@@ -77,6 +77,8 @@ export const PERMISSIONS = Object.freeze({
   INSPECTION_CREATE: "inspection.create",
 
   ACCOUNTS_VIEW: "accounts.view",
+  ACCOUNTS_INVOICE_CANCEL_VIEW: "accounts.invoice_cancel.view",
+  ACCOUNTS_INVOICE_CANCEL: "accounts.invoice_cancel.cancel",
   ACCOUNTS_SCHOOL_INVOICES_VIEW: "accounts.school_invoices.view",
   ACCOUNTS_PAYMENT_BATCH_SUBMIT: "accounts.payment_batch.submit",
   ACCOUNTS_BATCH_HISTORY_VIEW: "accounts.payment_batch.history.view",
@@ -406,7 +408,7 @@ export const PERMISSION_CATALOG = Object.freeze([
   {
     key: PERMISSIONS.STUDENT_COURSE_CHANGE,
     category: "Students", label: "Change Student Course",
-    description: "Change a student's assigned course after reviewing fees. No invoice is created.",
+    description: "Change a student's assigned course after reviewing fees. A higher fee creates an invoice for the positive difference only.",
     requires: [PERMISSIONS.STUDENT_VIEW], editable: true, allowedRoles: ["superadmin", "hquser"],
   },
   {
@@ -756,6 +758,8 @@ export const PERMISSION_CATALOG = Object.freeze([
     allowedRoles: INSPECTION_CREATE_SCOPE_ROLES,
   },
 
+  { key: PERMISSIONS.ACCOUNTS_INVOICE_CANCEL_VIEW, category: "Accounts", label: "View Invoice Cancellation", description: "Review invoices and cancellation history.", requires: [PERMISSIONS.ACCOUNTS_VIEW], editable: true, allowedRoles: ["superadmin", "hqadmin"] },
+  { key: PERMISSIONS.ACCOUNTS_INVOICE_CANCEL, category: "Accounts", label: "Cancel Unpaid Invoices", description: "Cancel eligible unpaid invoices with a mandatory reason.", requires: [PERMISSIONS.ACCOUNTS_VIEW, PERMISSIONS.ACCOUNTS_INVOICE_CANCEL_VIEW], editable: true, allowedRoles: ["superadmin", "hqadmin"] },
   {
     key: PERMISSIONS.ACCOUNTS_VIEW,
     category: "Accounts",
@@ -1698,11 +1702,12 @@ export const ROLE_PERMISSION_MIGRATIONS = Object.freeze([
     },
   },
   { version: 13, label: "Controlled Student course changes", permissionsByRole: { hquser: [PERMISSIONS.STUDENT_COURSE_CHANGE] } },
+  { version: 14, label: "Controlled invoice cancellation", permissionsByRole: { hqadmin: [PERMISSIONS.ACCOUNTS_INVOICE_CANCEL_VIEW, PERMISSIONS.ACCOUNTS_INVOICE_CANCEL] } },
 ]);
 
 export const getInitialRolePermissionsForBootstrap = (role) => {
   const normalizedRole = String(role || "").trim().toLowerCase();
-  const values = INITIAL_ROLE_PERMISSION_SEED[normalizedRole] || [];
+  const values = [...(INITIAL_ROLE_PERMISSION_SEED[normalizedRole] || []), ...(normalizedRole === "hqadmin" ? [PERMISSIONS.ACCOUNTS_INVOICE_CANCEL_VIEW, PERMISSIONS.ACCOUNTS_INVOICE_CANCEL] : [])];
   return [...new Set(values.filter((key) => PERMISSION_KEY_SET.has(key)))];
 };
 

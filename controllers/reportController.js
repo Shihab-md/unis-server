@@ -1,3 +1,4 @@
+import InvoicePayment from "../models/InvoicePayment.js";
 import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
 
@@ -256,7 +257,7 @@ async function buildFeesCollectionSeries({
   alumniStudentIdsByAcademic,
 }) {
   const pipeline = [
-    { $addFields: { paidAmount: { $ifNull: ["$paid", "$fees"] } } },
+    { $addFields: { paidAmount: { $subtract: [{ $ifNull: ["$paid", "$fees"] }, { $ifNull: ["$invoicePaymentTracked", 0] }] } } },
     {
       $match: {
         type: "fees",
@@ -311,6 +312,7 @@ async function buildFeesCollectionSeries({
 
   const [monthlyRows, thisMonthRows] = await Promise.all([
     Account.aggregate([
+      { $unionWith: { coll: InvoicePayment.collection.name, pipeline: [] } },
       ...pipeline,
       {
         $group: {
@@ -322,6 +324,7 @@ async function buildFeesCollectionSeries({
       { $project: { _id: 0, month: "$_id", amount: 1 } },
     ]),
     Account.aggregate([
+      { $unionWith: { coll: InvoicePayment.collection.name, pipeline: [] } },
       ...pipeline,
       { $match: { paidDate: { $gte: monthStart } } },
       {

@@ -1,3 +1,4 @@
+import { isHostelFeeHead } from "../utils/invoiceBillingPolicy.js";
 import Numbering from "../models/Numbering.js";
 import FeeStructure from "../models/FeeStructure.js";
 import FeeInvoice from "../models/FeeInvoice.js";
@@ -77,12 +78,12 @@ export function toCamelCase(inputString) {
   return out.join(" ");
 }
 
-export const getNextNumber = async ({ name, prefix, pad } = {}) => {
+export const getNextNumber = async ({ name, prefix, pad, session } = {}) => {
   // Uses Numbering collection (same atomic pattern as Roll)
   const numbering = await Numbering.findOneAndUpdate(
     { name: name },
     { $inc: { currentNumber: 1 } },
-    { new: true, upsert: true }
+    { new: true, upsert: true, ...(session ? { session } : {}) }
   );
 
   const n = Number(numbering?.currentNumber || 0);
@@ -108,10 +109,11 @@ export const createInvoiceFromStructure = async ({
   if (!structure) {
     const err = new Error("FeeStructure not configured for this course/year");
     err.status = 400;
+    err.code = "FEE_STRUCTURE_MISSING";
     throw err;
   }
 
-  const items = structure.heads.map((h) => {
+  const items = structure.heads.filter((head) => !isHostelFeeHead(head)).map((h) => {
     const netAmount = Number(h.amount || 0);
     return {
       headCode: h.headCode,
@@ -124,6 +126,9 @@ export const createInvoiceFromStructure = async ({
     };
   });
 
+  if (!items.length || items.every((item) => item.netAmount === 0)) {
+    const error = new Error("No billable course fee heads"); error.code = "FEE_STRUCTURE_EMPTY"; throw error;
+  }
   const total = items.reduce((s, x) => s + Number(x.netAmount || 0), 0);
 
   const invoiceNo = await getNextNumber({

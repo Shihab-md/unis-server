@@ -1,3 +1,5 @@
+import { lockBillingInvoices, adjustInvoiceAccount, recordInvoicePayment, ensureInvoicePaymentStore } from "../services/invoiceAccountService.js";
+import { invoicePaise, invoicePaymentAllocations } from "../utils/invoiceBillingPolicy.js";
 import mongoose from "mongoose";
 import FeeInvoice from "../models/FeeInvoice.js";
 import PaymentBatch from "../models/PaymentBatch.js";
@@ -154,7 +156,7 @@ const applyPaymentToInvoiceAndSyncAll = async ({
 
   await invoice.save({ session });
 
-  if (invoice.status === "PAID") {
+  if (invoice.status === "PAID" && (!invoice.courseChangeId || !(await FeeInvoice.exists({ studentId: invoice.studentId, source: "ADMISSION", status: { $in: ["ISSUED", "PARTIAL"] } }).session(session)))) {
     await Student.updateOne(
       { _id: invoice.studentId, feesPaid: 0 },
       { $set: { feesPaid: 1 } },
@@ -737,6 +739,11 @@ export const approveBatch = async (req, res) => {
     return res.status(400).json({ success: false, error: "Invalid batchId" });
   }
 
+  try { await ensureInvoicePaymentStore(); } catch (error) {
+    console.error("[invoice-payment-store]", { code: error?.code, name: error?.name });
+    return res.status(503).json({ success: false, error: "Unable to initialize invoice payment processing." });
+  }
+  try {
   const CHUNK = 10;
 
   const result = { applied: 0, failed: 0, total: 0 };
@@ -754,8 +761,8 @@ export const approveBatch = async (req, res) => {
     try {
       await session.withTransaction(async () => {
         const batch = await PaymentBatch.findById(batchId).session(session);
-        if (!batch) throw new Error("Batch not found");
-        if (batch.status !== "PENDING_APPROVAL") throw new Error("Batch is not pending");
+        if (!batch) throw Object.assign(new Error("Batch not found"), { status: 404 });
+        if (batch.status !== "PENDING_APPROVAL") throw Object.assign(new Error("Batch is not pending"), { status: 409 });
 
         const receiptNumber = await getNextNumber({
           name: "Receipt",
@@ -791,8 +798,10 @@ export const approveBatch = async (req, res) => {
   for (let ci = 0; ci < chunks.length; ci++) {
     const session = await mongoose.startSession();
 
+    let chunkApplied = 0, chunkFailed = 0;
     try {
       await session.withTransaction(async () => {
+        chunkApplied = 0; chunkFailed = 0;
         // Re-read batch inside transaction (latest + locking)
         const batch = await PaymentBatch.findById(batchId).session(session);
         if (!batch) throw new Error("Batch not found");
@@ -801,50 +810,41 @@ export const approveBatch = async (req, res) => {
         const items = await PaymentBatchItem.find({ _id: { $in: chunks[ci] } }).session(session);
 
         for (const it of items) {
+          let financialWritesStarted = false;
           try {
             // If already applied, skip safely
             if (it.status === "APPLIED") continue;
 
-            const invoice = await FeeInvoice.findById(it.invoiceId).session(session);
+            const [invoice] = await lockBillingInvoices([it.invoiceId], session);
             if (!invoice) throw new Error("Invoice not found");
             if (invoice.status === "CANCELLED") throw new Error("Invoice cancelled");
             if (String(invoice.schoolId) !== String(batch.schoolId)) throw new Error("School mismatch");
             if (Number(invoice.balance) <= 0) throw new Error("Invoice already paid");
 
-            const payAmount = Math.min(Number(it.amount), Number(invoice.balance));
-
-            if (Array.isArray(it.allocations) && it.allocations.length > 0) {
-              for (const a of it.allocations) {
-                const headCode = a?.headCode;
-                const amt = Number(a?.amount || 0);
-                if (!headCode || !Number.isFinite(amt) || amt <= 0) continue;
-
-                const invItem = invoice.items.find((x) => x.headCode === headCode);
-                if (!invItem) continue;
-
-                const canPay = Math.max(0, Number(invItem.netAmount) - Number(invItem.paidAmount));
-                const payNow = Math.min(canPay, amt);
-                invItem.paidAmount = Number(invItem.paidAmount) + payNow;
-              }
-            } else {
-              let remaining = payAmount;
-              for (const invItem of invoice.items) {
-                if (remaining <= 0) break;
-                const canPay = Math.max(0, Number(invItem.netAmount) - Number(invItem.paidAmount));
-                const payNow = Math.min(canPay, remaining);
-                invItem.paidAmount = Number(invItem.paidAmount) + payNow;
-                remaining -= payNow;
-              }
+            const oldPaidPaise = invoicePaise(invoice.paidTotal);
+            const allocations = invoicePaymentAllocations(invoice, it.amount, it.allocations);
+            for (const allocation of allocations) {
+              const invItem = invoice.items.find((entry) => entry.headCode === allocation.headCode);
+              invItem.paidAmount = (invoicePaise(invItem.paidAmount) + invoicePaise(allocation.amount)) / 100;
             }
 
-            invoice.paidTotal = invoice.items.reduce((s, x) => s + Number(x.paidAmount || 0), 0);
-            invoice.balance = Math.max(0, Number(invoice.total) - Number(invoice.paidTotal));
+            invoice.paidTotal = invoice.items.reduce((sum, item) => sum + invoicePaise(item.paidAmount), 0) / 100;
+            invoice.balance = (invoicePaise(invoice.total) - invoicePaise(invoice.paidTotal)) / 100;
             invoice.status = invoice.balance === 0 ? "PAID" : "PARTIAL";
 
+            const paidDelta = invoicePaise(invoice.paidTotal) - oldPaidPaise;
+            if (paidDelta < 0) throw new Error("Invoice payment totals require review");
+            const hasAccountKeys = invoice.userId && invoice.acYear && invoice.academicId;
+            if (hasAccountKeys) await adjustInvoiceAccount({ invoice, paidDelta, session, dryRun: true });
+            financialWritesStarted = true;
             await invoice.save({ session });
+            if (hasAccountKeys) {
+              await recordInvoicePayment({ invoice, item: it, batch, paidDelta, session });
+              await adjustInvoiceAccount({ invoice, paidDelta, session, trackPayment: true });
+            }
 
             // ✅ If invoice fully PAID, mark student feesPaid=1
-            if (invoice.status === "PAID") {
+            if (invoice.status === "PAID" && (!invoice.courseChangeId || !(await FeeInvoice.exists({ studentId: invoice.studentId, source: "ADMISSION", status: { $in: ["ISSUED", "PARTIAL"] } }).session(session)))) {
               await Student.updateOne(
                 { _id: invoice.studentId, feesPaid: 0 },
                 { $set: { feesPaid: 1 } },
@@ -856,15 +856,17 @@ export const approveBatch = async (req, res) => {
             it.error = "";
             await it.save({ session });
 
-            result.applied += 1;
+            chunkApplied += 1;
           } catch (errItem) {
+            if (financialWritesStarted || errItem?.hasErrorLabel?.("TransientTransactionError") || [112, 251].includes(errItem?.code)) throw errItem;
             it.status = "FAILED";
             it.error = errItem?.message || "Failed";
             await it.save({ session });
-            result.failed += 1;
+            chunkFailed += 1;
           }
         }
       });
+      result.applied += chunkApplied; result.failed += chunkFailed;
     } catch (e) {
       console.log(`[approveBatch] chunk ${ci + 1} failed`, e);
       // If a whole chunk fails, mark those items FAILED so it doesn't hang forever
@@ -884,6 +886,10 @@ export const approveBatch = async (req, res) => {
     message: "Batch approved (chunked)",
     result,
   });
+  } catch (error) {
+    console.error("[approve-batch]", { code: error?.code, name: error?.name });
+    return res.status(error.status || 503).json({ success: false, error: error.status ? error.message : "Unable to complete batch approval. Refresh and review its status." });
+  }
 };
 
 export const rejectBatch = async (req, res) => {

@@ -48,12 +48,19 @@ const feeInvoiceSchema = new Schema(
       index: true,
     },
 
+    billingRevision: { type: Number, default: 0 },
+    courseChangeId: { type: Schema.Types.ObjectId, ref: "StudentCourseChange" },
+    cancelledBy: { type: Schema.Types.ObjectId, ref: "User" },
+    cancelledAt: Date,
+    cancellationReason: { type: String, maxlength: 500 },
+    cancelledBalance: Number,
     createdBy: { type: Schema.Types.ObjectId, ref: "User" },
     notes: { type: String },
   },
   { timestamps: true }
 );
 
+feeInvoiceSchema.index({ courseChangeId: 1 }, { unique: true, sparse: true });
 feeInvoiceSchema.index({ schoolId: 1, acYear: 1, status: 1 });
 feeInvoiceSchema.index({ studentId: 1, acYear: 1, status: 1 });
 
