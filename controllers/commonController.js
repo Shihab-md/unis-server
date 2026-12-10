@@ -1,4 +1,4 @@
-import { isHostelFeeHead } from "../utils/invoiceBillingPolicy.js";
+import { isHostelFeeHead } from "../utils/hostelFeePolicy.js";
 import Numbering from "../models/Numbering.js";
 import FeeStructure from "../models/FeeStructure.js";
 import FeeInvoice from "../models/FeeInvoice.js";
@@ -114,7 +114,10 @@ export const createInvoiceFromStructure = async ({
   }
 
   const items = structure.heads.filter((head) => !isHostelFeeHead(head)).map((h) => {
-    const netAmount = Number(h.amount || 0);
+    const netAmount = Number(h.amount ?? 0);
+    if (!Number.isFinite(netAmount) || netAmount < 0) {
+      const error = new Error("Invalid billable fee head amount"); error.code = "FEE_STRUCTURE_INVALID"; throw error;
+    }
     return {
       headCode: h.headCode,
       headName: h.headName,
@@ -130,6 +133,9 @@ export const createInvoiceFromStructure = async ({
     const error = new Error("No billable course fee heads"); error.code = "FEE_STRUCTURE_EMPTY"; throw error;
   }
   const total = items.reduce((s, x) => s + Number(x.netAmount || 0), 0);
+  if (!Number.isFinite(total)) {
+    const error = new Error("Invalid billable fee total"); error.code = "FEE_STRUCTURE_INVALID"; throw error;
+  }
 
   const invoiceNo = await getNextNumber({
     name: "Invoice",
