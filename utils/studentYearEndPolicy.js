@@ -267,7 +267,7 @@ export const YEAR_END_REASON_TEXT = Object.freeze({
   TARGET_PROGRESSION_CONFLICT: "The next-year decision does not match the course progression.", STUDENT_STATUS_REVIEW: "The student's current status needs review before closing the year.",
   NEXT_YEAR_MISSING: "The next academic year is not configured.", ADMISSION_FEES_INCOMPLETE: "The admission fees-paid flag is incomplete.",
   PENDING_FEE_INVOICE: "An unpaid fee invoice is blocking the decision.", FINAL_DECISION_PENDING: "The final-year completion or repeat decision is pending.",
-  DECISION_PENDING: "The promotion or repeat decision is pending.", SOURCE_COURSES_MISSING: "The current academic record has no course entries.",
-  SOURCE_ACADEMIC_MISSING: "The current academic-year record is missing.",
+  DECISION_PENDING: "The promotion or repeat decision is pending.", SOURCE_COURSES_MISSING: "The selected academic record has no course entries.",
+  SOURCE_ACADEMIC_MISSING: "The selected academic-year record is missing.",
   NEXT_ADMISSION_UNVERIFIED: "The next-year record could not be confirmed as a new admission. Check the enrolment history.",
 });
