@@ -51,11 +51,11 @@ function publicInvoice(invoice, links) {
     cancelledBalance: invoice.cancelledBalance ?? null,
     batches: items.map((item) => ({ batchNo: links.batches.get(billingId(item.batchId))?.batchNo || "", status: links.batches.get(billingId(item.batchId))?.status || "MISSING", itemStatus: item.status })) };
 }
-const populated = (query) => query.populate("schoolId", "code nameEnglish").populate("studentId", "rollNumber feesPaid userId")
+const populated = (query) => query.populate({ path: "schoolId", select: "code nameEnglish address districtStateId", populate: { path: "districtStateId", select: "district state" } }).populate("studentId", "rollNumber feesPaid userId")
   .populate("userId", "name").populate("acYear", "acYear").populate("courseId", "name").populate("cancelledBy", "name");
 export async function invoiceCancellationMeta() {
   const [schools, academicYears] = await Promise.all([
-    School.find(getNiswanSchoolFilter()).select("code nameEnglish").sort({ code: 1 }).lean(),
+    School.find(getNiswanSchoolFilter()).select("code nameEnglish address districtStateId").populate({ path: "districtStateId", select: "district state" }).sort({ code: 1 }).lean(),
     AcademicYear.find({}).select("acYear active").sort({ acYear: -1 }).lean(),
   ]);
   return { schools, academicYears };
