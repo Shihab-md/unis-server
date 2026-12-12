@@ -1,0 +1,16 @@
+import express from "express";
+import authMiddleware from "../middleware/authMiddlware.js";
+import { formsAccess, requireFormsManage, requireFormsDownload, formsMeta, listForms, getForm, startFormUpload, formUploadChunk, saveForm, formContentChunk } from "../controllers/formsDocumentController.js";
+const router = express.Router();
+router.use(authMiddleware, formsAccess);
+router.get("/meta", formsMeta);
+router.get("/", listForms);
+router.post("/upload-session", requireFormsManage, startFormUpload);
+router.put("/upload-chunk", requireFormsManage, express.raw({ type: "application/octet-stream", limit: "2.25mb" }), formUploadChunk);
+router.post("/", requireFormsManage, saveForm);
+router.get("/:id/content-chunk", formContentChunk(false));
+router.get("/:id/download-chunk", requireFormsDownload, formContentChunk(true));
+router.get("/:id", getForm);
+router.put("/:id", requireFormsManage, saveForm);
+router.use((error, _req, res, _next) => res.status(error?.type === "entity.too.large" ? 413 : 400).json({ success: false, code: "FD_UPLOAD", error: "FD_UPLOAD" }));
+export default router;

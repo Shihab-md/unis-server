@@ -1,3 +1,7 @@
+import FeeInvoice from "../models/FeeInvoice.js";
+import { getNextNumber } from "../controllers/commonController.js";
+import { adjustInvoiceAccount } from "./invoiceAccountService.js";
+import { InvoiceBillingError } from "../utils/invoiceBillingPolicy.js";
 import mongoose from "mongoose";
 import jwt from "jsonwebtoken";
 import Student from "../models/Student.js";
@@ -22,6 +26,7 @@ let initialized;
 async function initialize() {
   if (!initialized) initialized = (async () => {
     await StudentCourseChange.createCollection(); await StudentCourseChange.createIndexes(); await Notification.createCollection();
+    await FeeInvoice.createCollection(); await FeeInvoice.createIndexes();
   })().catch((error) => { initialized = null; throw error; });
   return initialized;
 }
@@ -45,7 +50,7 @@ async function context(studentId, academicId, session = null) {
 function summary(change) {
   const value = change.toObject ? change.toObject() : change;
   return { _id: value._id, academicId: value.academicId, acYear: value.acYear, slot: value.slot, oldSlot: value.oldSlot, newSlot: value.newSlot,
-    differencePaise: value.differencePaise, reason: value.reason, actorName: value.actorName, createdAt: value.createdAt };
+    differencePaise: value.differencePaise, invoiceId: value.invoiceId || null, invoiceNo: value.invoiceNo || "", invoiceAmountPaise: value.invoiceAmountPaise || 0, reason: value.reason, actorName: value.actorName, createdAt: value.createdAt };
 }
 export async function courseChangeOptions(req) {
   await assertCourseChangeAccess(req);
@@ -104,6 +109,7 @@ async function quoteFor(studentId, parameters, session = null) {
   };
   const details = { studentId: idText(student._id), studentName: student.userId.name, rollNumber: student.rollNumber || "", schoolId: idText(school._id), schoolCode: school.code,
     academicId: idText(academic._id), acYear: year.acYear, slot: i, oldSlot, newSlot, differencePaise: newSlot.netPaise - oldSlot.netPaise,
+    invoiceAmountPaise: Math.max(0, newSlot.netPaise - oldSlot.netPaise), billingPolicy: "COURSE_DELTA_V1",
     reason: parameters.reason, academicBefore, academicAfter, studentStatus: student.active };
   return { ...data, details, quoteHash: courseHash(details) };
 }
@@ -158,13 +164,30 @@ export async function commitCourseChange(req) {
         studentId: student._id, academicId: academic._id, schoolId: student.schoolId, slot: i, acYear: details.acYear, actorName, reason: parameters.reason,
         oldSlot: details.oldSlot, newSlot: details.newSlot, differencePaise: details.differencePaise, academicBefore: details.academicBefore, academicAfter: details.academicAfter,
         notificationUserIds: recipients.map((u) => u._id) }], { session });
+      if (details.invoiceAmountPaise > 0) {
+        const invoiceNo = await getNextNumber({ name: "Invoice", prefix: "INV", pad: 7, session });
+        const amount = details.invoiceAmountPaise / 100;
+        const [invoice] = await FeeInvoice.create([{ invoiceNo, schoolId: student.schoolId, studentId: student._id,
+          userId: student.userId._id, acYear: academic.acYear, academicId: academic._id, courseId: details.newSlot.courseId,
+          courseChangeId: change._id, courseNamesText: details.newSlot.courseName, source: "COURSE_CHANGE",
+          items: [{ headCode: "COURSE_CHANGE", headName: "Additional Course Fee", amount, discount: 0, fine: 0, netAmount: amount, paidAmount: 0 }],
+          total: amount, paidTotal: 0, balance: amount, status: "ISSUED", createdBy: req.user._id,
+          notes: "Positive net course-fee difference; hostel fees excluded" }], { session });
+        await adjustInvoiceAccount({ invoice, feesDelta: details.invoiceAmountPaise, session });
+        change.invoiceId = invoice._id; change.invoiceNo = invoice.invoiceNo; change.invoiceAmountPaise = details.invoiceAmountPaise;
+        await change.save({ session });
+        details.invoiceNo = invoice.invoiceNo;
+      }
       const notifications = recipients.length ? await Notification.insertMany(recipients.map((u) => ({ userId: u._id, type: "student.course.fee_difference",
         ...courseDifferenceNotification(u.preferredLanguage, { ...details, actorName }), resourceType: "StudentCourseChange", resourceId: String(change._id),
         webPath: `/dashboard/students/${student._id}`, mobilePath: `/(app)/students/${student._id}` })), { session }) : [];
-      // No billing model, invoice helper, payment balance or feesPaid flag is changed.
+      // Original invoices/receipts and admission-paid flags are preserved. Only
+      // the confirmed positive course-fee difference creates additional dues.
       result = { change: summary(change), notifications };
     }, { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" }, readPreference: "primary", maxCommitTimeMS: 15000, timeoutMS: 55000 });
-  } finally { await session.endSession(); }
+  } catch (error) { if (error instanceof InvoiceBillingError) failCourse(error.code, error.status); throw error; }
+  finally { await session.endSession(); }
   await Promise.allSettled(result.notifications.map(dispatchNotification));
-  return { change: result.change, noInvoiceCreated: true };
+  return { change: result.change, noInvoiceCreated: !result.change.invoiceId,
+    invoice: result.change.invoiceId ? { _id: result.change.invoiceId, invoiceNo: result.change.invoiceNo, amountPaise: result.change.invoiceAmountPaise } : null };
 }

@@ -1,3 +1,4 @@
+import formsDocumentRoutes from "./routes/formsDocumentRoutes.js";
 import express from 'express'
 import cors from 'cors'
 import authRouter from './routes/auth.js'
@@ -121,6 +122,7 @@ app.use('/api/exam-questions', examQuestionRouter);
 app.use('/api/attendance', attendanceRouter);
 app.use("/api/temp-school-marksheet", tempSchoolMarksheetRoutes);
 app.use("/api/demo-tutorial", demoTutorialRoutes);
+app.use("/api/forms-documents", formsDocumentRoutes);
 app.use("/api/role-permissions", rolePermissionRouter);
 
 app.use((err, req, res, next) => {

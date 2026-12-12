@@ -6,6 +6,7 @@ const feeHeadSchema = new Schema(
     headCode: { type: String, required: true }, // TUITION, EXAM
     headName: { type: String, required: true },
     amount: { type: Number, required: true, min: 0 },
+    billingCategory: { type: String, enum: ["COURSE", "HOSTEL"] },
     isOptional: { type: Boolean, default: false },
   },
   { _id: false }

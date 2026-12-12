@@ -10,6 +10,7 @@ const accountSchema = new Schema({
   type: { type: String, enum: ["fees", "salary", "bonus", "travel", "hostel", ""], },
   fees: { type: Number },
   paid: { type: Number },
+  invoicePaymentTracked: { type: Number, default: 0 },
   paidDate: { type: Date },
   balance: { type: Number },
   remarks: { type: String },

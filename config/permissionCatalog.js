@@ -1,4 +1,4 @@
-export const PERMISSION_CATALOG_VERSION = 13;
+export const PERMISSION_CATALOG_VERSION = 15;
 
 export const PERMISSIONS = Object.freeze({
   ROLE_PERMISSIONS_MANAGE: "system.role_permissions.manage",
@@ -77,6 +77,8 @@ export const PERMISSIONS = Object.freeze({
   INSPECTION_CREATE: "inspection.create",
 
   ACCOUNTS_VIEW: "accounts.view",
+  ACCOUNTS_INVOICE_CANCEL_VIEW: "accounts.invoice_cancel.view",
+  ACCOUNTS_INVOICE_CANCEL: "accounts.invoice_cancel.cancel",
   ACCOUNTS_SCHOOL_INVOICES_VIEW: "accounts.school_invoices.view",
   ACCOUNTS_PAYMENT_BATCH_SUBMIT: "accounts.payment_batch.submit",
   ACCOUNTS_BATCH_HISTORY_VIEW: "accounts.payment_batch.history.view",
@@ -93,6 +95,9 @@ export const PERMISSIONS = Object.freeze({
   NOTIFICATIONS_SEND: "notifications.send",
   NOTIFICATIONS_SENT_HISTORY_VIEW: "notifications.sent_history.view",
 
+  FORMS_DOCUMENT_VIEW: "forms.documents.view",
+  FORMS_DOCUMENT_DOWNLOAD: "forms.documents.download",
+  FORMS_DOCUMENT_MANAGE: "forms.documents.manage",
   HELP_DESK_VIEW: "helpdesk.view",
   HELP_DESK_CREATE: "helpdesk.create",
   HELP_DESK_REPLY: "helpdesk.reply",
@@ -406,7 +411,7 @@ export const PERMISSION_CATALOG = Object.freeze([
   {
     key: PERMISSIONS.STUDENT_COURSE_CHANGE,
     category: "Students", label: "Change Student Course",
-    description: "Change a student's assigned course after reviewing fees. No invoice is created.",
+    description: "Change a student's assigned course after reviewing fees. A higher fee creates an invoice for the positive difference only.",
     requires: [PERMISSIONS.STUDENT_VIEW], editable: true, allowedRoles: ["superadmin", "hquser"],
   },
   {
@@ -756,6 +761,8 @@ export const PERMISSION_CATALOG = Object.freeze([
     allowedRoles: INSPECTION_CREATE_SCOPE_ROLES,
   },
 
+  { key: PERMISSIONS.ACCOUNTS_INVOICE_CANCEL_VIEW, category: "Accounts", label: "View Invoice Cancellation", description: "Review invoices and cancellation history.", requires: [PERMISSIONS.ACCOUNTS_VIEW], editable: true, allowedRoles: ["superadmin", "hqadmin"] },
+  { key: PERMISSIONS.ACCOUNTS_INVOICE_CANCEL, category: "Accounts", label: "Cancel Unpaid Invoices", description: "Cancel eligible unpaid invoices with a mandatory reason.", requires: [PERMISSIONS.ACCOUNTS_VIEW, PERMISSIONS.ACCOUNTS_INVOICE_CANCEL_VIEW], editable: true, allowedRoles: ["superadmin", "hqadmin"] },
   {
     key: PERMISSIONS.ACCOUNTS_VIEW,
     category: "Accounts",
@@ -885,6 +892,9 @@ export const PERMISSION_CATALOG = Object.freeze([
     allowedRoles: NOTIFICATION_BROADCAST_SCOPE_ROLES,
   },
 
+  { key: PERMISSIONS.FORMS_DOCUMENT_VIEW, category: "Support & Services", label: "View Forms & Documents", description: "View active documents made available to the user's role.", editable: true, allowedRoles: ALL_CURRENT_ROLES },
+  { key: PERMISSIONS.FORMS_DOCUMENT_DOWNLOAD, category: "Support & Services", label: "Download Forms & Documents", description: "Download the original document file.", requires: [PERMISSIONS.FORMS_DOCUMENT_VIEW], editable: true, allowedRoles: ALL_CURRENT_ROLES },
+  { key: PERMISSIONS.FORMS_DOCUMENT_MANAGE, category: "Support & Services", label: "Manage Forms & Documents", description: "Upload, replace, edit and deactivate documents.", requires: [PERMISSIONS.FORMS_DOCUMENT_VIEW], editable: true, allowedRoles: ["superadmin", "hqadmin"] },
   {
     key: PERMISSIONS.HELP_DESK_VIEW,
     category: "Help Desk",
@@ -1698,11 +1708,15 @@ export const ROLE_PERMISSION_MIGRATIONS = Object.freeze([
     },
   },
   { version: 13, label: "Controlled Student course changes", permissionsByRole: { hquser: [PERMISSIONS.STUDENT_COURSE_CHANGE] } },
+  { version: 14, label: "Controlled invoice cancellation", permissionsByRole: { hqadmin: [PERMISSIONS.ACCOUNTS_INVOICE_CANCEL_VIEW, PERMISSIONS.ACCOUNTS_INVOICE_CANCEL] } },
+  { version: 15, label: "Forms and Documents", permissionsByRole: Object.fromEntries(ROLE_DEFINITIONS.filter((role) => role.key !== "superadmin").map((role) => [role.key, [PERMISSIONS.FORMS_DOCUMENT_VIEW, PERMISSIONS.FORMS_DOCUMENT_DOWNLOAD, ...(role.key === "hqadmin" ? [PERMISSIONS.FORMS_DOCUMENT_MANAGE] : [])]])) },
 ]);
 
 export const getInitialRolePermissionsForBootstrap = (role) => {
   const normalizedRole = String(role || "").trim().toLowerCase();
-  const values = INITIAL_ROLE_PERMISSION_SEED[normalizedRole] || [];
+  const values = [...(INITIAL_ROLE_PERMISSION_SEED[normalizedRole] || []), ...(normalizedRole === "hqadmin" ? [PERMISSIONS.ACCOUNTS_INVOICE_CANCEL_VIEW, PERMISSIONS.ACCOUNTS_INVOICE_CANCEL] : [])];
+  values.push(PERMISSIONS.FORMS_DOCUMENT_VIEW, PERMISSIONS.FORMS_DOCUMENT_DOWNLOAD);
+  if (normalizedRole === "hqadmin") values.push(PERMISSIONS.FORMS_DOCUMENT_MANAGE);
   return [...new Set(values.filter((key) => PERMISSION_KEY_SET.has(key)))];
 };
 

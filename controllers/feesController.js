@@ -410,7 +410,7 @@ export const listBatchesSentToHQForSchool = async (req, res) => {
       .sort({ createdAt: -1 })
       .populate({
         path: "schoolId",
-        select: "code nameEnglish districtStateId",
+        select: "code nameEnglish address districtStateId",
         populate: { path: "districtStateId", select: "district state" },
       })
       .lean();

@@ -1,3 +1,4 @@
+import { hasNiswanLabelFields, loadSchoolLookup } from "../services/schoolLookupService.js";
 import { SchoolReportError, schoolReportFilters, schoolReportSearch } from "../utils/schoolReportPolicy.js";
 import DistrictState from "../models/DistrictState.js";
 import { getAccessContext } from "../middleware/authorizationMiddleware.js";
@@ -163,11 +164,7 @@ const addSchool = async (req, res) => {
     const redis = await getRedis();
     await redis.set('totalSchools', String(await School.countDocuments(getNiswanSchoolFilter())));
 
-    const totalSchoolsList = await School.find(getNiswanSchoolFilter())
-      .sort({ code: 1 })
-      .select("_id code nameEnglish districtStateId active")
-      .populate({ path: "districtStateId", select: "district state" })
-      .lean();
+    const totalSchoolsList = await loadSchoolLookup();
     redis.set("schools", JSON.stringify(totalSchoolsList), { EX: 60 * 30 });
 
     return res.status(200).json({ success: true, message: "Niswan is created.", resourceId: newSchool._id });
@@ -740,11 +737,8 @@ const getSchoolsFromCache = async (req, res) => {
     }
 
     // ✅ Fallback to DB if cache empty (optional but recommended)
-    if (!Array.isArray(schools) || schools.length === 0) {
-      schools = await School.find(getNiswanSchoolFilter())
-        .select("code nameEnglish nameArabic nameNative address city contactNumber active supervisorId districtStateId")
-        .sort({ code: 1 })
-        .lean();
+    if (!hasNiswanLabelFields(schools)) {
+      schools = await loadSchoolLookup();
 
       // ✅ refresh cache (best-effort)
       try {
@@ -909,11 +903,7 @@ const updateSchool = async (req, res) => {
     // Keep reference-data lookups consistent after a mobile/web edit.
     try {
       const redis = await getRedis();
-      const totalSchoolsList = await School.find(getNiswanSchoolFilter())
-        .sort({ code: 1 })
-        .select("_id code nameEnglish districtStateId active supervisorId")
-        .populate({ path: "districtStateId", select: "district state" })
-        .lean();
+      const totalSchoolsList = await loadSchoolLookup();
       await redis.set("schools", JSON.stringify(totalSchoolsList), { EX: 60 * 30 });
     } catch (cacheError) {
       console.log("[updateSchool] cache refresh skipped:", cacheError?.message || cacheError);

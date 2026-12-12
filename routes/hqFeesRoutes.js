@@ -1,3 +1,4 @@
+import { requireInvoiceCancellationRole, getInvoiceCancellationMeta, getCancellationInvoices, getCancellationInvoice, postCancelInvoice } from "../controllers/invoiceCancellationController.js";
 import express from "express";
 import authMiddleware from '../middleware/authMiddlware.js';
 import {
@@ -15,6 +16,11 @@ import { requirePermission } from "../middleware/permissionMiddleware.js";
 import { PERMISSIONS } from "../config/permissionCatalog.js";
 
 const router = express.Router();
+const cancellationView = [authMiddleware, requireInvoiceCancellationRole, requirePermission(PERMISSIONS.ACCOUNTS_INVOICE_CANCEL_VIEW), requireHQ];
+router.get("/invoice-cancellations/meta", ...cancellationView, getInvoiceCancellationMeta);
+router.get("/invoice-cancellations", ...cancellationView, getCancellationInvoices);
+router.get("/invoice-cancellations/:id", ...cancellationView, getCancellationInvoice);
+router.post("/invoice-cancellations/:id/cancel", ...cancellationView, requirePermission(PERMISSIONS.ACCOUNTS_INVOICE_CANCEL), postCancelInvoice);
 router.get(
   "/payment-batches",
   authMiddleware,

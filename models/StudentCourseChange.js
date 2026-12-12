@@ -11,6 +11,8 @@ const schema = new Schema({
   oldSlot: { type: Schema.Types.Mixed, required: true }, newSlot: { type: Schema.Types.Mixed, required: true },
   differencePaise: { type: Number, required: true },
   academicBefore: { type: Schema.Types.Mixed, required: true }, academicAfter: { type: Schema.Types.Mixed, required: true },
+  invoiceId: { type: Schema.Types.ObjectId, ref: "FeeInvoice" },
+  invoiceNo: String, invoiceAmountPaise: { type: Number, default: 0 },
   notificationUserIds: [{ type: Schema.Types.ObjectId, ref: "User" }],
 }, { timestamps: true });
 schema.index({ userId: 1, requestKey: 1 }, { unique: true });

@@ -55,6 +55,7 @@ const academicSchema = new Schema({
   status5: { type: String },
   grade5: { type: String, trim: true, maxlength: 20 },
 
+  billingRevision: { type: Number, default: 0 },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now },
 });

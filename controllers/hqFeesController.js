@@ -435,7 +435,7 @@ export const listPendingBatches = async (req, res) => {
       .sort({ createdAt: -1 })
       .populate({
         path: "schoolId",
-        select: "code nameEnglish districtStateId",
+        select: "code nameEnglish address districtStateId",
         populate: { path: "districtStateId", select: "district state" },
       })
       .populate({ path: "acYear", select: "acYear" })
@@ -462,7 +462,7 @@ export const getBatchDetails = async (req, res) => {
       )
       .populate({
         path: "schoolId",
-        select: "code nameEnglish districtStateId",
+        select: "code nameEnglish address districtStateId",
         populate: { path: "districtStateId", select: "district state" },
       })
       .populate({ path: "acYear", select: "acYear" })
@@ -605,7 +605,7 @@ export const getBatchDetails = async (req, res) => {
       )
       .populate({
         path: "schoolId",
-        select: "code nameEnglish districtStateId",
+        select: "code nameEnglish address districtStateId",
         populate: { path: "districtStateId", select: "district state" },
       })
       .populate({ path: "acYear", select: "acYear" })
@@ -996,7 +996,7 @@ export const listPendingInvoicesHQ_NotSent = async (req, res) => {
       .sort({ createdAt: -1 })
       .populate({
         path: "schoolId",
-        select: "code nameEnglish districtStateId",
+        select: "code nameEnglish address districtStateId",
         populate: { path: "districtStateId", select: "district state" },
       })
       .populate({

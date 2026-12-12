@@ -1,3 +1,4 @@
+import studentYearEndReportRouter from "./studentYearEndReport.js";
 import express from "express";
 import authMiddleware from "../middleware/authMiddlware.js";
 import { requireReportsRole } from "../middleware/authorizationMiddleware.js";
@@ -18,8 +19,6 @@ import {
   getNiswanReport,
   exportNiswanReport,
 } from "../controllers/reportController.js";
-
-import studentYearEndReportRouter from "./studentYearEndReport.js";
 
 const router = express.Router();
 router.use("/student-year-end", studentYearEndReportRouter);

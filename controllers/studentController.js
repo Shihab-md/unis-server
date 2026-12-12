@@ -1,3 +1,6 @@
+import { resolveAcademicYearSelection } from "../utils/academicYearSelection.js";
+import { studentListCourses } from "../utils/studentListAcademic.js";
+import Employee from "../models/Employee.js";
 import { assertProfileCoursesUnchanged } from "../utils/studentCoursePolicy.js";
 import multer from "multer";
 import { put } from "@vercel/blob";
@@ -32,6 +35,7 @@ const extractObjectIdText = (value) => {
   if (value === undefined || value === null) return "";
 
   if (typeof value === "object") {
+    if (typeof value.toHexString === "function") return value.toHexString();
     return (
       extractObjectIdText(value._id) ||
       extractObjectIdText(value.id) ||
@@ -80,7 +84,7 @@ const upsertFeesDueAccount = async ({
   const totalFees = Number(fees || 0);
   if (!Number.isFinite(totalFees) || totalFees <= 0) throw new Error("Invalid fees for Account");
 
-  const receiptNumber = await getNextNumber({ name: "Receipt", prefix: "RCPT", pad: 7 });
+  const receiptNumber = await getNextNumber({ name: "Receipt", prefix: "RCPT", pad: 7, session });
   //generateReceiptNumber({ session });
 
   const filter = { userId, acYear, academicId };
@@ -127,6 +131,7 @@ const createFeesInvoiceSafe = async ({
       name: "Invoice",
       prefix: "INV",
       pad: 7,
+      session,
     });
 
     const items = [
@@ -195,11 +200,13 @@ const createFeesInvoiceSafe = async ({
 
     return inv;
   } catch (e) {
+    if (!["FEE_STRUCTURE_MISSING", "FEE_STRUCTURE_EMPTY"].includes(e?.code)) throw e;
     // Fallback: create a simple invoice with 1 head
     const invoiceNo = await getNextNumber({
       name: "Invoice",
       prefix: "INV",
       pad: 7,
+      session,
     });
 
     const headCode =
@@ -375,6 +382,7 @@ const sumFinalFeesFromPayload = (payload = {}) => {
 };
 
 const addStudent = async (req, res) => {
+  let admissionSession, billingCommitted = false;
 
   let savedUser;
   let savedStudent;
@@ -509,65 +517,6 @@ const addStudent = async (req, res) => {
         .json({ success: false, error: "User already registered in Student" });
     }
 
-    const hashPassword = await bcrypt.hash(rollNumber, 10);
-
-    const newUser = new User({
-      name: toCamelCase(name),
-      email: rollNumber,
-      password: hashPassword,
-      role: "student",
-      profileImage: "",
-    });
-    savedUser = await newUser.save();
-
-    let hostelFinalFeesVal = Number(hostelFees ? hostelFees : "0") - Number(hostelDiscount ? hostelDiscount : "0");
-    const newStudent = new Student({
-      userId: savedUser._id,
-      schoolId: schoolById._id,
-      rollNumber: rollNumber,
-      doa,
-      dob,
-      gender,
-      maritalStatus,
-      motherTongue,
-      bloodGroup: toCamelCase(bloodGroup),
-      idMark1: toCamelCase(idMark1),
-      idMark2: toCamelCase(idMark2),
-      about: toCamelCase(about),
-      fatherName: toCamelCase(fatherName),
-      fatherNumber,
-      fatherOccupation: toCamelCase(fatherOccupation),
-      motherName: toCamelCase(motherName),
-      motherNumber,
-      motherOccupation: toCamelCase(motherOccupation),
-      guardianName: toCamelCase(guardianName),
-      guardianNumber,
-      guardianOccupation: toCamelCase(guardianOccupation),
-      guardianRelation: toCamelCase(guardianRelation),
-      address: toCamelCase(address),
-      city: toCamelCase(city),
-      districtStateId,
-      landmark: toCamelCase(landmark),
-      pincode,
-
-      feesPaid: 0,
-
-      hostel,
-      hostelRefNumber,
-      hostelFees,
-      hostelDiscount,
-      hostelFinalFees: hostelFinalFeesVal,
-      active: "Active",
-      courses: courseId1
-    });
-
-    savedStudent = await newStudent.save();
-    if (savedStudent == null) {
-      return res
-        .status(404)
-        .json({ success: false, error: "Error: Student NOT added." });
-    }
-
     const safeAcYear = normalizeObjectIdValue(acYear);
     if (!safeAcYear || !OBJECT_ID_RE.test(safeAcYear)) {
       return res.status(400).json({
@@ -592,85 +541,152 @@ const addStudent = async (req, res) => {
     let finalFees4Val = Number(fees4 ? fees4 : "0") - Number(discount4 ? discount4 : "0");
     let finalFees5Val = Number(fees5 ? fees5 : "0") - Number(discount5 ? discount5 : "0");
 
-    const newAcademic = new Academic({
-      studentId: savedStudent._id,
-      acYear: academicYearById._id,
+    const courseAmounts = [fees1, discount1, fees2, discount2, fees3, discount3, fees4, discount4, fees5, discount5].map((value) => Number(value || 0));
+    const totalFees = finalFees1Val + finalFees2Val + finalFees3Val + finalFees4Val + finalFees5Val;
+    if (!courseAmounts.every((value) => Number.isFinite(value) && value >= 0) ||
+      ![finalFees1Val, finalFees2Val, finalFees3Val, finalFees4Val, finalFees5Val, totalFees].every((value) => Number.isFinite(value) && value >= 0)) {
+      return res.status(400).json({ success: false, error: "Invalid net course fees" });
+    }
+    const hashPassword = await bcrypt.hash(rollNumber, 10);
 
-      instituteId1,
-      courseId1,
-      refNumber1,
-      year1,
-      fees1,
-      discount1,
-      finalFees1: finalFees1Val,
-      status1: "Admission",
+    admissionSession = await mongoose.startSession();
+    await admissionSession.withTransaction(async () => {
+      const session = admissionSession;
+      const newUser = new User({
+        name: toCamelCase(name),
+        email: rollNumber,
+        password: hashPassword,
+        role: "student",
+        profileImage: "",
+      });
+      savedUser = await newUser.save({ session });
 
-      instituteId2,
-      courseId2,
-      refNumber2,
-      year2,
-      fees2,
-      discount2,
-      finalFees2: finalFees2Val,
-      status2: instituteId2 && courseId2 ? "Admission" : null,
+      let hostelFinalFeesVal = Number(hostelFees ? hostelFees : "0") - Number(hostelDiscount ? hostelDiscount : "0");
+      const newStudent = new Student({
+        userId: savedUser._id,
+        schoolId: schoolById._id,
+        rollNumber: rollNumber,
+        doa,
+        dob,
+        gender,
+        maritalStatus,
+        motherTongue,
+        bloodGroup: toCamelCase(bloodGroup),
+        idMark1: toCamelCase(idMark1),
+        idMark2: toCamelCase(idMark2),
+        about: toCamelCase(about),
+        fatherName: toCamelCase(fatherName),
+        fatherNumber,
+        fatherOccupation: toCamelCase(fatherOccupation),
+        motherName: toCamelCase(motherName),
+        motherNumber,
+        motherOccupation: toCamelCase(motherOccupation),
+        guardianName: toCamelCase(guardianName),
+        guardianNumber,
+        guardianOccupation: toCamelCase(guardianOccupation),
+        guardianRelation: toCamelCase(guardianRelation),
+        address: toCamelCase(address),
+        city: toCamelCase(city),
+        districtStateId,
+        landmark: toCamelCase(landmark),
+        pincode,
 
-      instituteId3,
-      courseId3,
-      refNumber3,
-      year3,
-      fees3,
-      discount3,
-      finalFees3: finalFees3Val,
-      status3: instituteId3 && courseId3 ? "Admission" : null,
+        feesPaid: 0,
 
-      instituteId4,
-      courseId4,
-      refNumber4,
-      year4,
-      fees4,
-      discount4,
-      finalFees4: finalFees4Val,
-      status4: instituteId4 && courseId4 ? "Admission" : null,
+        hostel,
+        hostelRefNumber,
+        hostelFees,
+        hostelDiscount,
+        hostelFinalFees: hostelFinalFeesVal,
+        active: "Active",
+        courses: courseId1
+      });
 
-      instituteId5,
-      courseId5,
-      refNumber5,
-      year5,
-      fees5,
-      discount5,
-      finalFees5: finalFees5Val,
-      status5: instituteId5 && courseId5 ? "Admission" : null,
+      savedStudent = await newStudent.save({ session });
+      if (!savedStudent) throw new Error("Student not created");
+
+      const newAcademic = new Academic({
+        studentId: savedStudent._id,
+        acYear: academicYearById._id,
+
+        instituteId1,
+        courseId1,
+        refNumber1,
+        year1,
+        fees1,
+        discount1,
+        finalFees1: finalFees1Val,
+        status1: "Admission",
+
+        instituteId2,
+        courseId2,
+        refNumber2,
+        year2,
+        fees2,
+        discount2,
+        finalFees2: finalFees2Val,
+        status2: instituteId2 && courseId2 ? "Admission" : null,
+
+        instituteId3,
+        courseId3,
+        refNumber3,
+        year3,
+        fees3,
+        discount3,
+        finalFees3: finalFees3Val,
+        status3: instituteId3 && courseId3 ? "Admission" : null,
+
+        instituteId4,
+        courseId4,
+        refNumber4,
+        year4,
+        fees4,
+        discount4,
+        finalFees4: finalFees4Val,
+        status4: instituteId4 && courseId4 ? "Admission" : null,
+
+        instituteId5,
+        courseId5,
+        refNumber5,
+        year5,
+        fees5,
+        discount5,
+        finalFees5: finalFees5Val,
+        status5: instituteId5 && courseId5 ? "Admission" : null,
+      });
+
+      savedAcademic = await newAcademic.save({ session });
+
+      const courseNamesText = await getAcademicCourseNamesText(savedAcademic, session);
+
+      // ✅ Create Fees Invoice (preferred FeeStructure, fallback to single-head)
+      const admissionInvoice = await createFeesInvoiceSafe({
+        schoolId: schoolById?._id || schoolId,
+        studentId: savedStudent?._id,
+        userId: savedUser?._id,
+        acYear: academicYearById?._id,
+        academicId: savedAcademic?._id,
+        courseId: savedAcademic?.courseId1 || courseId1,
+        courseNamesText,
+        totalFees,
+        source: "ADMISSION",
+        createdBy: req.user?._id || savedUser?._id,
+        session,
+      });
+
+      // A fees-due Account must match the actual hostel-free invoice, including FeeStructure rules.
+      if (admissionInvoice) savedAccount = await upsertFeesDueAccount({
+        userId: savedUser._id,
+        acYear: academicYearById._id,
+        academicId: savedAcademic._id,
+        fees: admissionInvoice.total,
+        receiptLabel: "Admission",
+        remarks: "Admission",
+        session,
+      });
+      await Student.updateOne({ _id: savedStudent._id }, { $set: { courses: [courseId1, courseId2, courseId3, courseId4, courseId5].filter(Boolean) } }, { session });
     });
-
-    savedAcademic = await newAcademic.save();
-
-    let totalFees = finalFees1Val + finalFees2Val + finalFees3Val + finalFees4Val + finalFees5Val + hostelFinalFeesVal;
-
-    // ✅ Fees Due: create/update Account (payment will be done via Batch + HQ approval)
-    savedAccount = await upsertFeesDueAccount({
-      userId: savedUser._id,
-      acYear: academicYearById._id,
-      academicId: savedAcademic._id,
-      fees: totalFees,
-      receiptLabel: "Admission",
-      remarks: "Admission",
-    });
-
-    const courseNamesText = await getAcademicCourseNamesText(savedAcademic);
-
-    // ✅ Create Fees Invoice (preferred FeeStructure, fallback to single-head)
-    await createFeesInvoiceSafe({
-      schoolId: schoolById?._id || schoolId,
-      studentId: savedStudent?._id,
-      userId: savedUser?._id,
-      acYear: academicYearById?._id,
-      academicId: savedAcademic?._id,
-      courseId: savedAcademic?.courseId1 || courseId1,
-      courseNamesText,
-      totalFees,
-      source: "ADMISSION",
-      createdBy: savedUser?._id,
-    });
+    billingCommitted = true;
 
     if (req.file) {
       const fileBuffer = req.file.buffer;
@@ -683,21 +699,6 @@ const addStudent = async (req, res) => {
 
       await User.findByIdAndUpdate({ _id: savedUser._id }, { profileImage: blob.downloadUrl });
     }
-
-    const coursesArray = [courseId1];
-    if (courseId2) {
-      coursesArray.push(courseId2);
-    }
-    if (courseId3) {
-      coursesArray.push(courseId3);
-    }
-    if (courseId4) {
-      coursesArray.push(courseId4);
-    }
-    if (courseId5) {
-      coursesArray.push(courseId5);
-    }
-    await Student.findByIdAndUpdate({ _id: savedStudent._id }, { courses: coursesArray });
 
     const redis = await getRedis();
     await redis.set('totalStudents', await Student.countDocuments());
@@ -719,33 +720,16 @@ const addStudent = async (req, res) => {
       adminNotification,
     });
   } catch (error) {
-
-    if (savedUser != null) {
-      await User.findByIdAndDelete({ _id: savedUser._id });
-      console.log("User data rollback completed.");
+    if (billingCommitted) {
+      console.error("[admission] post-save operation failed", { code: error?.code, name: error?.name });
+      return res.status(200).json({ success: true, message: "Student created.", studentId: savedStudent._id,
+        rollNumber: savedStudent.rollNumber, warning: "Some post-save actions could not be completed." });
     }
-
-    if (savedStudent != null) {
-      const academicList = await Academic.find({ studentId: savedStudent._id })
-      academicList.forEach(async academic =>
-        await Academic.findByIdAndDelete({ _id: academic._id })
-      );
-      console.log("Academic data rollback completed.");
-
-      const account = await Account.find({ userId: savedUser._id });
-      if (!account) {
-        await Account.findByIdAndDelete({ _id: account._id });
-        console.log("Account data rollback completed.");
-      }
-      await Student.findByIdAndDelete({ _id: savedStudent._id });
-      console.log("Student data rollback completed.");
-    }
-
     console.log(error);
     return res
       .status(500)
       .json({ success: false, error: "server error in adding student" });
-  }
+  } finally { if (admissionSession) await admissionSession.endSession(); }
 };
 
 const activeStudentImports = new Set();
@@ -1377,20 +1361,6 @@ const getStudents = async (req, res) => {
   }
 };
 
-const getStudentListCourseStatus = (academicStatus, studentActive) => {
-  const status = String(academicStatus || "").trim();
-
-  if (String(studentActive || "") === "Alumni" && status === "Completed") {
-    return "Completed / Alumni";
-  }
-
-  if (status === "Not Promoted") return "Not-Promoted";
-  if (status === "Not-Promoted") return "Not-Promoted";
-  if (status) return status;
-
-  return "Admission";
-};
-
 const getCourseStatusFilterValue = (courseStatus) => {
   const status = String(courseStatus || "").trim();
 
@@ -1405,259 +1375,8 @@ const getCourseStatusFilterValue = (courseStatus) => {
   return status;
 };
 
-const getStudentsBySchool = async (req, res) => {
-  const { schoolId } = req.params;
-
-  console.log("getStudentsBySchool : " + schoolId);
-
-  try {
-    if (!isObjectId(schoolId)) {
-      return res.status(400).json({
-        success: false,
-        error: "Invalid schoolId",
-      });
-    }
-
-    const activeAcYearId = await getActiveAcademicYearIdFromCache();
-    console.log("AC Year " + activeAcYearId);
-
-    const studentsList = await Student.find({
-      schoolId,
-      active: "Active",
-    })
-      .sort({ rollNumber: 1 })
-      .populate({ path: "userId", select: "name email role" })
-      .populate({ path: "districtStateId", select: "district state" })
-      .populate({ path: "courses", select: "name type fees years code" }) // fallback only
-      .lean();
-
-    const studentIds = studentsList.map((s) => s._id);
-
-    let academicMap = new Map();
-
-    if (isObjectId(activeAcYearId) && studentIds.length > 0) {
-      const academics = await Academic.find({
-        studentId: { $in: studentIds },
-        acYear: activeAcYearId,
-      })
-        .select(
-          "studentId " +
-          "courseId1 year1 status1 " +
-          "courseId2 year2 status2 " +
-          "courseId3 year3 status3 " +
-          "courseId4 year4 status4 " +
-          "courseId5 year5 status5"
-        )
-        .populate([
-          { path: "courseId1", select: "name type fees years code" },
-          { path: "courseId2", select: "name type fees years code" },
-          { path: "courseId3", select: "name type fees years code" },
-          { path: "courseId4", select: "name type fees years code" },
-          { path: "courseId5", select: "name type fees years code" },
-        ])
-        .lean();
-
-      academicMap = new Map(
-        academics.map((a) => [String(a.studentId), a])
-      );
-    }
-
-    const students = studentsList.map((s) => {
-      const acad = academicMap.get(String(s._id));
-
-      let normalizedCourses = [];
-
-      if (acad) {
-        for (let i = 1; i <= 5; i++) {
-          const c = acad[`courseId${i}`];
-          const y = acad[`year${i}`];
-          const status = acad[`status${i}`];
-
-          if (c?._id) {
-            normalizedCourses.push({
-              _id: c._id,
-              name: c.name || "",
-              type: c.type || "",
-              fees: c.fees || 0,
-              code: c.code || "",
-              years: Number(y || 0), // student's current year
-              durationYears: Number(c.years || 0), // actual course total duration
-              status: getStudentListCourseStatus(status, s.active),
-            });
-          }
-        }
-      }
-
-      // fallback to Student.courses if academic not found
-      if (!normalizedCourses.length && Array.isArray(s.courses)) {
-        normalizedCourses = s.courses.map((c) => ({
-          _id: c._id,
-          name: c.name || "",
-          type: c.type || "",
-          fees: c.fees || 0,
-          code: c.code || "",
-          years: Number(c.years || 0),
-          durationYears: Number(c.years || 0),
-          status: c.status || "-",
-        }));
-      }
-
-      const result = {
-        ...s,
-        courses: normalizedCourses,
-      };
-
-      const isPaid =
-        result.feesPaid === 1 ||
-        result.feesPaid === true ||
-        result.feesPaid === "1";
-
-      if (!isPaid) {
-        const { rollNumber, ...rest } = result;
-        return rest;
-      }
-
-      return result;
-    });
-
-    return res.status(200).json({
-      success: true,
-      students,
-    });
-  } catch (error) {
-    console.log(error);
-    return res.status(500).json({
-      success: false,
-      error: "get students bySchoolId server error",
-    });
-  }
-};
-
-// const getStudentsBySchool = async (req, res) => {
-//   const { schoolId } = req.params;
-
-//   console.log("getStudentsBySchool : " + schoolId);
-
-//   try {
-//     if (!isObjectId(schoolId)) {
-//       return res.status(400).json({
-//         success: false,
-//         error: "Invalid schoolId",
-//       });
-//     }
-
-//     const activeAcYearId = await getActiveAcademicYearIdFromCache();
-//     console.log("AC Year " + activeAcYearId)
-//     const studentsList = await Student.find({
-//       schoolId,
-//       active: "Active",
-//     })
-//       .sort({ rollNumber: 1 })
-//       .populate({ path: "userId", select: "name email role" })
-//       .populate({ path: "districtStateId", select: "district state" })
-//       .populate({ path: "courses", select: "name type fees years code" }) // fallback only
-//       .lean();
-
-//     const studentIds = studentsList.map((s) => s._id);
-
-//     let academicMap = new Map();
-
-//     if (isObjectId(activeAcYearId) && studentIds.length > 0) {
-//       const academics = await Academic.find({
-//         studentId: { $in: studentIds },
-//         acYear: activeAcYearId,
-//       })
-//         .select(
-//           "studentId " +
-//           "courseId1 year1 " +
-//           "courseId2 year2 " +
-//           "courseId3 year3 " +
-//           "courseId4 year4 " +
-//           "courseId5 year5"
-//         )
-//         .populate([
-//           { path: "courseId1", select: "name type fees years code" },
-//           { path: "courseId2", select: "name type fees years code" },
-//           { path: "courseId3", select: "name type fees years code" },
-//           { path: "courseId4", select: "name type fees years code" },
-//           { path: "courseId5", select: "name type fees years code" },
-//         ])
-//         .lean();
-
-//       academicMap = new Map(
-//         academics.map((a) => [String(a.studentId), a])
-//       );
-//     }
-
-//     const students = studentsList.map((s) => {
-//       const acad = academicMap.get(String(s._id));
-
-//       let normalizedCourses = [];
-
-//       if (acad) {
-//         for (let i = 1; i <= 5; i++) {
-//           const c = acad[`courseId${i}`];
-//           const y = acad[`year${i}`];
-
-//           if (c?._id) {
-//             normalizedCourses.push({
-//               _id: c._id,
-//               name: c.name || "",
-//               type: c.type || "",
-//               fees: c.fees || 0,
-//               code: c.code || "",
-//               years: Number(y || 0), // ✅ student's current year
-//               durationYears: Number(c.years || 0), // optional: actual course total duration
-//             });
-//           }
-//         }
-//       }
-
-//       // fallback to Student.courses if academic not found
-//       if (!normalizedCourses.length && Array.isArray(s.courses)) {
-//         normalizedCourses = s.courses.map((c) => ({
-//           _id: c._id,
-//           name: c.name || "",
-//           type: c.type || "",
-//           fees: c.fees || 0,
-//           code: c.code || "",
-//           years: Number(c.years || 0),
-//           durationYears: Number(c.years || 0),
-//         }));
-//       }
-
-//       const result = {
-//         ...s,
-//         courses: normalizedCourses,
-//       };
-
-//       const isPaid =
-//         result.feesPaid === 1 ||
-//         result.feesPaid === true ||
-//         result.feesPaid === "1";
-
-//       if (!isPaid) {
-//         const { rollNumber, ...rest } = result;
-//         return rest;
-//       }
-
-//       return result;
-//     });
-
-//     return res.status(200).json({
-//       success: true,
-//       students,
-//     });
-//   } catch (error) {
-//     console.log(error);
-//     return res.status(500).json({
-//       success: false,
-//       error: "get students bySchoolId server error",
-//     });
-//   }
-// };
-
-// For certificate module.
+// The legacy first-load URL now uses the same selected-year rules as Filter.
+const getStudentsBySchool = async (req, res) => getByFilter(req, res);
 
 const getStudentsBySchoolAndTemplate = async (req, res) => {
   const { schoolId, templateId } = req.params;
@@ -1905,47 +1624,10 @@ const getByFilter = async (req, res) => {
       studentQuery.hostel = hosteller;
     }
 
-    // ----------------------------
-    // 2) Resolve acYear
-    // ----------------------------
-    if (!isValidParam(acYear)) {
-      const now = new Date();
-      const yearNow = now.getFullYear();
-      const month = now.getMonth() + 1;
-
-      const currentAcYear =
-        month >= 4
-          ? `${yearNow}-${yearNow + 1}`
-          : `${yearNow - 1}-${yearNow}`;
-
-      const acYearDoc = await AcademicYear.findOne({ acYear: currentAcYear })
-        .select("_id acYear")
-        .lean();
-
-      if (!acYearDoc) {
-        return res.status(400).json({
-          success: false,
-          error: `Academic year not found: ${currentAcYear}`,
-        });
-      }
-
-      acYear = acYearDoc._id;
-    } else if (!isObjectId(acYear)) {
-      const acYearDoc = await AcademicYear.findOne({
-        acYear: String(acYear).trim(),
-      })
-        .select("_id acYear")
-        .lean();
-
-      if (!acYearDoc) {
-        return res.status(400).json({
-          success: false,
-          error: `Academic year not found: ${acYear}`,
-        });
-      }
-
-      acYear = acYearDoc._id;
-    }
+    // Resolve the actual selected year; the default is the database Active year.
+    const yearContext = await resolveAcademicYearSelection(isValidParam(acYear) ? String(acYear).trim() : "", { allowLabel: true });
+    acYear = yearContext.selected._id;
+    const academicYear = { _id: String(acYear), label: yearContext.selected.acYear };
 
     // ----------------------------
     // 3) Academic filter -> get matching studentIds
@@ -2014,6 +1696,7 @@ const getByFilter = async (req, res) => {
       return res.status(200).json({
         success: true,
         students: [],
+        academicYear,
       });
     }
 
@@ -2031,7 +1714,6 @@ const getByFilter = async (req, res) => {
       .populate({ path: "userId", select: "name email role" })
       .populate({ path: "schoolId", select: "code nameEnglish" })
       .populate({ path: "districtStateId", select: "district state" })
-      .populate({ path: "courses", select: "name type fees years code" }) // fallback only
       .lean();
 
     // ----------------------------
@@ -2063,76 +1745,18 @@ const getByFilter = async (req, res) => {
         ])
         .lean();
 
-      academicMap = new Map(
-        academics.map((a) => [String(a.studentId), a])
-      );
+      for (const academic of academics) {
+        const key = String(academic.studentId);
+        if (!academicMap.has(key)) academicMap.set(key, []);
+        academicMap.get(key).push(academic);
+      }
     }
 
     // ----------------------------
     // 6) Normalize courses -> use academic current year
     // ----------------------------
     const students = studentsList.map((s) => {
-      const acad = academicMap.get(String(s._id));
-
-      let normalizedCourses = [];
-
-      if (acad) {
-        for (let i = 1; i <= 5; i++) {
-          // const c = acad[`courseId${i}`];
-          // const y = acad[`year${i}`];
-
-          // if (c?._id) {
-          //   normalizedCourses.push({
-          //     _id: c._id,
-          //     name: c.name || "",
-          //     type: c.type || "",
-          //     fees: c.fees || 0,
-          //     code: c.code || "",
-          //     years: Number(y || 0), // ✅ student's current year
-          //     durationYears: Number(c.years || 0), // optional: course total duration
-          //   });
-          // }
-          const c = acad[`courseId${i}`];
-          const y = acad[`year${i}`];
-          const status = acad[`status${i}`];
-
-          if (c?._id) {
-            normalizedCourses.push({
-              _id: c._id,
-              name: c.name || "",
-              type: c.type || "",
-              fees: c.fees || 0,
-              code: c.code || "",
-              years: Number(y || 0), // student's current year
-              durationYears: Number(c.years || 0), // course total duration
-              status: getStudentListCourseStatus(status, s.active),
-            });
-          }
-        }
-      }
-
-      // fallback to Student.courses if academic not found
-      if (!normalizedCourses.length && Array.isArray(s.courses)) {
-        // normalizedCourses = s.courses.map((c) => ({
-        //   _id: c._id,
-        //   name: c.name || "",
-        //   type: c.type || "",
-        //   fees: c.fees || 0,
-        //   code: c.code || "",
-        //   years: Number(c.years || 0),
-        //   durationYears: Number(c.years || 0),
-        // }));
-        normalizedCourses = s.courses.map((c) => ({
-          _id: c._id,
-          name: c.name || "",
-          type: c.type || "",
-          fees: c.fees || 0,
-          code: c.code || "",
-          years: Number(c.years || 0),
-          durationYears: Number(c.years || 0),
-          status: c.status || "-",
-        }));
-      }
+      const normalizedCourses = studentListCourses(academicMap.get(String(s._id)) || [], s.active);
 
       const result = {
         ...s,
@@ -2155,12 +1779,13 @@ const getByFilter = async (req, res) => {
     return res.status(200).json({
       success: true,
       students,
+      academicYear,
     });
   } catch (error) {
     console.log(error);
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
-      error: "get students by FILTER server error",
+      ...(error.status ? { code: error.code, error: error.message } : { error: "get students by FILTER server error" }),
     });
   }
 };
