@@ -1,3 +1,5 @@
+import { formatNiswanLabel } from "../utils/niswanLabel.js";
+import "../models/DistrictState.js";
 import jwt from "jsonwebtoken";
 import bcrypt from "bcrypt";
 
@@ -54,6 +56,7 @@ const getScopedSessionForUser = async (user) => {
 
   let schoolId = null;
   let schoolName = null;
+  let schoolDisplayName = null;
   let schoolIds = [];
   let schools = [];
   let organizationType = null;
@@ -145,7 +148,8 @@ const getScopedSessionForUser = async (user) => {
         _id: employee.schoolId,
         recordType: { $ne: SCHOOL_RECORD_TYPES.LEGACY_HQ },
       })
-        .select("code nameEnglish district state")
+        .select("code nameEnglish address districtStateId district state")
+        .populate({ path: "districtStateId", select: "district state" })
         .lean();
 
       if (!school?._id) {
@@ -161,6 +165,7 @@ const getScopedSessionForUser = async (user) => {
         `${school.code} : ${school.nameEnglish}` +
         (school.district ? `, ${school.district}` : "") +
         (school.state ? `, ${school.state}` : "");
+      schoolDisplayName = formatNiswanLabel(school);
     }
   }
 
@@ -179,7 +184,8 @@ const getScopedSessionForUser = async (user) => {
       _id: student.schoolId,
       recordType: { $ne: SCHOOL_RECORD_TYPES.LEGACY_HQ },
     })
-      .select("code nameEnglish district state")
+      .select("code nameEnglish address districtStateId district state")
+        .populate({ path: "districtStateId", select: "district state" })
       .lean();
 
     if (!school?._id) {
@@ -193,9 +199,10 @@ const getScopedSessionForUser = async (user) => {
     organizationType = ORGANIZATION_TYPES.NISWAN;
     schoolId = String(school._id);
     schoolName =
-      `${school.code} : ${school.nameEnglish}` +
-      (school.district ? `, ${school.district}` : "") +
-      (school.state ? `, ${school.state}` : "");
+        `${school.code} : ${school.nameEnglish}` +
+        (school.district ? `, ${school.district}` : "") +
+        (school.state ? `, ${school.state}` : "");
+      schoolDisplayName = formatNiswanLabel(school);
   }
 
   const tokenPayload = {
@@ -216,7 +223,7 @@ const getScopedSessionForUser = async (user) => {
     name: user.name,
     role,
     schoolId,
-    schoolName,
+    schoolName: schoolDisplayName || schoolName,
     organizationType,
     organizationCode,
     organizationName,

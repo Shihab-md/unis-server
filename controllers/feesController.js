@@ -1,5 +1,3 @@
-import { lockBillingInvoices } from "../services/invoiceAccountService.js";
-import { failBilling, invoicePaymentAllocations } from "../utils/invoiceBillingPolicy.js";
 import mongoose from "mongoose";
 import FeeInvoice from "../models/FeeInvoice.js";
 import PaymentBatch from "../models/PaymentBatch.js";
@@ -240,22 +238,10 @@ export const createPaymentBatch = async (req, res) => {
     let batchDoc;
 
     await session.withTransaction(async () => {
-      const currentInvoices = await lockBillingInvoices(invoiceIds, session);
-      const currentMap = new Map(currentInvoices.map((invoice) => [String(invoice._id), invoice]));
-      const pending = await PaymentBatchItem.exists({ invoiceId: { $in: invoiceIds }, status: "PENDING_APPROVAL" }).session(session);
-      if (pending) failBilling("BILL_BUSY");
-      for (const item of normalizedItems) {
-        const invoice = currentMap.get(String(item.invoiceId));
-        if (!invoice || String(invoice.schoolId) !== String(schoolId) || String(invoice.studentId) !== String(item.studentId)) failBilling("BILL_REVIEW");
-        if (!["ISSUED", "PARTIAL"].includes(invoice.status) || Number(item.amount) > Number(invoice.balance) || Number(invoice.balance) <= 0) failBilling("BILL_STALE");
-        item.allocations = invoicePaymentAllocations(invoice, item.amount, item.allocations);
-        item.acYear = invoice.acYear;
-      }
       const batchNo = await getNextNumber({
         name: "Batch",
         prefix: "BAT",
         pad: 9,
-        session,
       });
 
       const created = await PaymentBatch.create(
@@ -331,7 +317,6 @@ export const schoolFeesDashboard = async (req, res) => {
         $match: {
           schoolId: new mongoose.Types.ObjectId(schoolId),
           acYear: new mongoose.Types.ObjectId(acYear),
-          status: { $ne: "CANCELLED" },
         },
       },
       {
@@ -425,7 +410,7 @@ export const listBatchesSentToHQForSchool = async (req, res) => {
       .sort({ createdAt: -1 })
       .populate({
         path: "schoolId",
-        select: "code nameEnglish districtStateId",
+        select: "code nameEnglish address districtStateId",
         populate: { path: "districtStateId", select: "district state" },
       })
       .lean();
