@@ -1,6 +1,6 @@
 import Institute from "../models/Institute.js";
 import getRedis from "../db/redis.js"
-import { toCamelCase } from "./commonController.js";
+import { normalizePersonalName, toCamelCase } from "./commonController.js";
 
 const addInstitute = async (req, res) => {
   try {
@@ -33,9 +33,9 @@ const addInstitute = async (req, res) => {
       email,
       address: toCamelCase(address),
       district: toCamelCase(district),
-      incharge1: toCamelCase(incharge1),
+      incharge1: normalizePersonalName(incharge1),
       incharge1Number,
-      incharge2: toCamelCase(incharge2),
+      incharge2: normalizePersonalName(incharge2),
       incharge2Number,
     });
 
@@ -123,9 +123,9 @@ const updateInstitute = async (req, res) => {
       email,
       address: toCamelCase(address),
       district: toCamelCase(district),
-      incharge1: toCamelCase(incharge1),
+      incharge1: normalizePersonalName(incharge1),
       incharge1Number,
-      incharge2: toCamelCase(incharge2),
+      incharge2: normalizePersonalName(incharge2),
       incharge2Number,
     })
 

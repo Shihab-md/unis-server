@@ -8,7 +8,7 @@ import Supervisor from "../models/Supervisor.js";
 import Numbering from "../models/Numbering.js";
 import getRedis from "../db/redis.js"
 import mongoose from "mongoose";
-import { toCamelCase } from "./commonController.js";
+import { normalizePersonalName, toCamelCase } from "./commonController.js";
 import { getActiveAcademicYearIdFromCache } from "./academicYearController.js";
 import { validateActualDate } from "../utils/dateRules.js";
 import { SCHOOL_RECORD_TYPES, getNiswanSchoolFilter } from "../config/organizationPolicy.js";
@@ -127,31 +127,31 @@ const addSchool = async (req, res) => {
       email,
       supervisorId,
 
-      incharge1: toCamelCase(incharge1),
+      incharge1: normalizePersonalName(incharge1),
       incharge1Number,
       designation1: toCamelCase(designation1),
 
-      incharge2: toCamelCase(incharge2),
+      incharge2: normalizePersonalName(incharge2),
       incharge2Number,
       designation2: toCamelCase(designation2),
 
-      incharge3: toCamelCase(incharge3),
+      incharge3: normalizePersonalName(incharge3),
       incharge3Number,
       designation3: toCamelCase(designation3),
 
-      incharge4: toCamelCase(incharge4),
+      incharge4: normalizePersonalName(incharge4),
       incharge4Number,
       designation4: toCamelCase(designation4),
 
-      incharge5: toCamelCase(incharge5),
+      incharge5: normalizePersonalName(incharge5),
       incharge5Number,
       designation5: toCamelCase(designation5),
 
-      incharge6: toCamelCase(incharge6),
+      incharge6: normalizePersonalName(incharge6),
       incharge6Number,
       designation6: toCamelCase(designation6),
 
-      incharge7: toCamelCase(incharge7),
+      incharge7: normalizePersonalName(incharge7),
       incharge7Number,
       designation7: toCamelCase(designation7),
 
@@ -853,31 +853,31 @@ const updateSchool = async (req, res) => {
       contactNumber, doe, email, active,
       supervisorId,
 
-      incharge1: toCamelCase(incharge1),
+      incharge1: normalizePersonalName(incharge1),
       incharge1Number,
       designation1: toCamelCase(designation1),
 
-      incharge2: toCamelCase(incharge2),
+      incharge2: normalizePersonalName(incharge2),
       incharge2Number,
       designation2: toCamelCase(designation2),
 
-      incharge3: toCamelCase(incharge3),
+      incharge3: normalizePersonalName(incharge3),
       incharge3Number,
       designation3: toCamelCase(designation3),
 
-      incharge4: toCamelCase(incharge4),
+      incharge4: normalizePersonalName(incharge4),
       incharge4Number,
       designation4: toCamelCase(designation4),
 
-      incharge5: toCamelCase(incharge5),
+      incharge5: normalizePersonalName(incharge5),
       incharge5Number,
       designation5: toCamelCase(designation5),
 
-      incharge6: toCamelCase(incharge6),
+      incharge6: normalizePersonalName(incharge6),
       incharge6Number,
       designation6: toCamelCase(designation6),
 
-      incharge7: toCamelCase(incharge7),
+      incharge7: normalizePersonalName(incharge7),
       incharge7Number,
       designation7: toCamelCase(designation7),
     })

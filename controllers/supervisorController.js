@@ -7,7 +7,7 @@ import School from "../models/School.js";
 import { ORGANIZATION_TYPES, SCHOOL_RECORD_TYPES, getNiswanSchoolFilter } from "../config/organizationPolicy.js";
 import bcrypt from "bcrypt";
 import getRedis from "../db/redis.js"
-import { toCamelCase } from "./commonController.js";
+import { normalizePersonalName, normalizeProfileText, toCamelCase } from "./commonController.js";
 import mongoose from "mongoose";
 import { getActiveAcademicYearIdFromCache } from "./academicYearController.js";
 import { validateActualDate, validateActualDateOrder } from "../utils/dateRules.js";
@@ -22,7 +22,7 @@ const addSupervisor = async (req, res) => {
   let savedSupervisor;
   try {
     const {
-      name,
+      name: rawName,
       email,
       supervisorId,
       address,
@@ -43,6 +43,8 @@ const addSupervisor = async (req, res) => {
       jobType,
       remarks
     } = req.body;
+    const name = normalizePersonalName(rawName);
+    if (!name) return res.status(400).json({ success: false, error: "Name is required." });
 
     const dobValidation = validateActualDate(dob, "Date of Birth");
     if (!dobValidation.ok) {
@@ -85,7 +87,7 @@ const addSupervisor = async (req, res) => {
     const hashPassword = await bcrypt.hash(password, 10);
 
     const newUser = new User({
-      name: toCamelCase(name),
+      name,
       email,
       password: hashPassword,
       role: "supervisor",
@@ -100,8 +102,8 @@ const addSupervisor = async (req, res) => {
       address: toCamelCase(address),
       contactNumber,
       routeName: toCamelCase(routeName),
-      qualification: toCamelCase(qualification),
-      fatherGuardianName: fatherGuardianName ? toCamelCase(fatherGuardianName) : "",
+      qualification: normalizeProfileText(qualification),
+      fatherGuardianName: fatherGuardianName ? normalizePersonalName(fatherGuardianName) : "",
       dob,
       gender,
       maritalStatus,
@@ -833,10 +835,12 @@ const getSupervisor = async (req, res) => {
 const updateSupervisor = async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, email, supervisorId, contactNumber, address, routeName, gender,
+    const { name: rawName, email, supervisorId, contactNumber, address, routeName, gender,
       qualification, fatherGuardianName, dob, maritalStatus, doj, jobType, salary,
       otherDesignation, activitiesCarriedOut, bankAccountDetails,
       remarks, active } = req.body;
+    const name = normalizePersonalName(rawName);
+    if (!name) return res.status(400).json({ success: false, error: "Name is required." });
 
     const dobValidation = validateActualDate(dob, "Date of Birth");
     if (!dobValidation.ok) {
@@ -895,13 +899,13 @@ const updateSupervisor = async (req, res) => {
       });
 
       updateUser = await User.findByIdAndUpdate({ _id: supervisor.userId }, {
-        name: toCamelCase(name),
+        name,
         ...(email ? { email: String(email).trim() } : {}),
         profileImage: blob.downloadUrl,
       })
     } else {
       updateUser = await User.findByIdAndUpdate({ _id: supervisor.userId }, {
-        name: toCamelCase(name),
+        name,
         ...(email ? { email: String(email).trim() } : {}),
       })
     }
@@ -911,8 +915,8 @@ const updateSupervisor = async (req, res) => {
       address: toCamelCase(address),
       routeName: toCamelCase(routeName),
       gender,
-      qualification: toCamelCase(qualification),
-      fatherGuardianName: fatherGuardianName ? toCamelCase(fatherGuardianName) : "",
+      qualification: normalizeProfileText(qualification),
+      fatherGuardianName: fatherGuardianName ? normalizePersonalName(fatherGuardianName) : "",
       dob, maritalStatus, jobType,
       doj, salary, 
       otherDesignation: String(otherDesignation || "").trim(),
