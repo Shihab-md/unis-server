@@ -1,6 +1,6 @@
 import express from 'express'
 import authMiddleware from '../middleware/authMiddlware.js'
-import {addAcademicYear, getAcademicYears, getAcademicYear, updateAcademicYear, deleteAcademicYear, getAcademicYearsFromCache} from '../controllers/academicYearController.js'
+import {activationPreview, addAcademicYear, getAcademicYears, getAcademicYear, updateAcademicYear, deleteAcademicYear, getAcademicYearsFromCache} from '../controllers/academicYearController.js'
 import { requireMasterReadRole, requireMasterManageRole } from '../middleware/authorizationMiddleware.js'
 import { requirePermission } from '../middleware/permissionMiddleware.js'
 import { PERMISSIONS } from '../config/permissionCatalog.js'
@@ -15,6 +15,7 @@ router.post('/add', authMiddleware, requirePermission(PERMISSIONS.MASTER_ACADEMI
 
 router.get('/fromCache/', authMiddleware, getAcademicYearsFromCache)
 
+router.get('/:id/activation-preview', authMiddleware, requirePermission(PERMISSIONS.MASTER_ACADEMIC_YEAR_EDIT), requireMasterManageRole, activationPreview)
 router.get('/:id', authMiddleware, requirePermission(PERMISSIONS.MASTER_ACADEMIC_YEAR_VIEW, "You do not have permission to view Academic Years."), requireMasterReadRole, getAcademicYear)
 router.put('/:id', authMiddleware, requirePermission(PERMISSIONS.MASTER_ACADEMIC_YEAR_EDIT, "You do not have permission to edit Academic Years."), requireMasterManageRole, auditMutation({ action: 'ACADEMIC_YEAR_UPDATE', resourceType: 'AcademicYear' }), updateAcademicYear)
 router.delete('/:id', authMiddleware, requirePermission(PERMISSIONS.MASTER_ACADEMIC_YEAR_DELETE, "You do not have permission to delete Academic Years."), requireMasterManageRole, auditMutation({ action: 'ACADEMIC_YEAR_DELETE', resourceType: 'AcademicYear' }), deleteAcademicYear)

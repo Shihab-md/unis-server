@@ -1,10 +1,9 @@
-import getRedis from "../db/redis.js"
+import { optionalRedis } from "../services/activeEnrollment.js";
 import Employee from "../models/Employee.js"
 import Supervisor from "../models/Supervisor.js"
 import School from "../models/School.js"
 import Institute from "../models/Institute.js"
 import Course from "../models/Course.js"
-import Student from "../models/Student.js"
 import AcademicYear from "../models/AcademicYear.js"
 import Template from "../models/Template.js"
 import DistrictState from "../models/DistrictState.js"
@@ -14,7 +13,8 @@ import { getNiswanSchoolFilter } from "../config/organizationPolicy.js"
 
 const loadCache = async () => {
     try {
-        const redisClient = await getRedis();
+        const redisClient = await optionalRedis(r => r);
+        if (!redisClient) return;
 
         // TTLs (seconds) - tune as you like
         const DASHBOARD_TTL = 60;         // 1 minute
@@ -26,7 +26,6 @@ const loadCache = async () => {
         const [
             totalSupervisors,
             totalSchools,
-            totalStudents,
             totalEmployees,
             totalCertificates,
             totalInstitutes,
@@ -38,7 +37,6 @@ const loadCache = async () => {
         ] = await Promise.all([
             Supervisor.countDocuments({ active: "Active" }),
             School.countDocuments(getNiswanSchoolFilter()),
-            Student.countDocuments(),
             Employee.countDocuments({ active: "Active" }),
             Certificate.countDocuments(),
             Institute.countDocuments(),
@@ -53,7 +51,6 @@ const loadCache = async () => {
         await Promise.all([
             redisClient.set("totalSupervisors", String(totalSupervisors), { EX: DASHBOARD_TTL }),
             redisClient.set("totalSchools", String(totalSchools), { EX: DASHBOARD_TTL }),
-            redisClient.set("totalStudents", String(totalStudents), { EX: DASHBOARD_TTL }),
             redisClient.set("totalEmployees", String(totalEmployees), { EX: DASHBOARD_TTL }),
             redisClient.set("totalCertificates", String(totalCertificates), { EX: DASHBOARD_TTL }),
 

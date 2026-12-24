@@ -1,3 +1,5 @@
+import { schoolEnrollmentStages } from "../services/activeEnrollment.js";
+import { resolveAcademicYearSelection } from "../utils/academicYearSelection.js";
 import { hasNiswanLabelFields, loadSchoolLookup } from "../services/schoolLookupService.js";
 import { SchoolReportError, schoolReportFilters, schoolReportSearch } from "../utils/schoolReportPolicy.js";
 import DistrictState from "../models/DistrictState.js";
@@ -9,7 +11,6 @@ import Numbering from "../models/Numbering.js";
 import getRedis from "../db/redis.js"
 import mongoose from "mongoose";
 import { normalizePersonalName, toCamelCase } from "./commonController.js";
-import { getActiveAcademicYearIdFromCache } from "./academicYearController.js";
 import { validateActualDate } from "../utils/dateRules.js";
 import { SCHOOL_RECORD_TYPES, getNiswanSchoolFilter } from "../config/organizationPolicy.js";
 
@@ -169,6 +170,7 @@ const addSchool = async (req, res) => {
 
     return res.status(200).json({ success: true, message: "Niswan is created.", resourceId: newSchool._id });
   } catch (error) {
+    if (error.status === 409) return res.status(409).json({ success: false, code: error.code, error: error.message });
     console.log(error);
     return res
       .status(500)
@@ -188,223 +190,8 @@ const normalizeEmployeeRoles = (schools = []) => {
   }));
 };
 
-// const buildSchoolCountsPipeline = () => {
-//   return [
-//     // ✅ Active student count + breakdown by course NAME
-//     {
-//       $lookup: {
-//         from: "students",
-//         let: { sid: "$_id" },
-//         pipeline: [
-//           {
-//             $match: {
-//               $expr: { $eq: ["$schoolId", "$$sid"] },
-//               active: "Active",
-//             },
-//           },
-//           { $addFields: { courseId: { $arrayElemAt: ["$courses", 0] } } },
-//           {
-//             $group: {
-//               _id: "$courseId",
-//               count: { $sum: 1 },
-//             },
-//           },
-//           {
-//             $lookup: {
-//               from: "courses",
-//               localField: "_id",
-//               foreignField: "_id",
-//               as: "course",
-//             },
-//           },
-//           { $unwind: { path: "$course", preserveNullAndEmptyArrays: true } },
-//           {
-//             $project: {
-//               _id: 0,
-//               courseId: "$_id",
-//               courseName: "$course.name",
-//               count: 1,
-//             },
-//           },
-//           { $sort: { courseName: 1 } },
-//         ],
-//         as: "studentCountsByCourse",
-//       },
-//     },
-
-//     // ✅ Active employee count + breakdown by user.role
-//     {
-//       $lookup: {
-//         from: "employees",
-//         let: { sid: "$_id" },
-//         pipeline: [
-//           {
-//             $match: {
-//               $expr: { $eq: ["$schoolId", "$$sid"] },
-//               active: "Active",
-//             },
-//           },
-//           {
-//             $lookup: {
-//               from: "users",
-//               localField: "userId",
-//               foreignField: "_id",
-//               as: "user",
-//             },
-//           },
-//           { $unwind: { path: "$user", preserveNullAndEmptyArrays: true } },
-//           {
-//             $group: {
-//               _id: "$user.role",
-//               count: { $sum: 1 },
-//             },
-//           },
-//           {
-//             $project: {
-//               _id: 0,
-//               role: "$_id",
-//               count: 1,
-//             },
-//           },
-//           { $sort: { role: 1 } },
-//         ],
-//         as: "employeeCountsByRole",
-//       },
-//     },
-
-//     // ✅ totals
-//     {
-//       $addFields: {
-//         studentCount: { $sum: "$studentCountsByCourse.count" },
-//         employeeCount: { $sum: "$employeeCountsByRole.count" },
-//       },
-//     },
-//   ];
-// };
-const buildSchoolCountsPipeline = async () => {
-  const activeAcYearId = await getActiveAcademicYearIdFromCache();
-
-  const activeAcYearObjectId = mongoose.Types.ObjectId.isValid(activeAcYearId)
-    ? new mongoose.Types.ObjectId(activeAcYearId)
-    : activeAcYearId;
-
-  return [
-    {
-      $lookup: {
-        from: "students",
-        let: { sid: "$_id" },
-        pipeline: [
-          {
-            $match: {
-              $expr: { $eq: ["$schoolId", "$$sid"] },
-              active: "Active",
-            },
-          },
-          {
-            $project: {
-              _id: 1,
-            },
-          },
-        ],
-        as: "activeStudentsTmp",
-      },
-    },
-
-    {
-      $addFields: {
-        studentCount: { $size: "$activeStudentsTmp" },
-      },
-    },
-
-    {
-      $lookup: {
-        from: "academics",
-        let: {
-          studentIds: "$activeStudentsTmp._id",
-        },
-        pipeline: [
-          {
-            $match: {
-              $expr: {
-                $and: [
-                  { $in: ["$studentId", "$$studentIds"] },
-                  { $eq: ["$acYear", activeAcYearObjectId] },
-                ],
-              },
-            },
-          },
-          {
-            $project: {
-              courseIds: [
-                "$courseId1",
-                "$courseId2",
-                "$courseId3",
-                "$courseId4",
-                "$courseId5",
-              ],
-            },
-          },
-          {
-            $project: {
-              courseIds: {
-                $filter: {
-                  input: "$courseIds",
-                  as: "cid",
-                  cond: { $ne: ["$$cid", null] },
-                },
-              },
-            },
-          },
-          {
-            $unwind: {
-              path: "$courseIds",
-              preserveNullAndEmptyArrays: false,
-            },
-          },
-          {
-            $group: {
-              _id: "$courseIds",
-              count: { $sum: 1 },
-            },
-          },
-          {
-            $lookup: {
-              from: "courses",
-              localField: "_id",
-              foreignField: "_id",
-              as: "course",
-            },
-          },
-          {
-            $unwind: {
-              path: "$course",
-              preserveNullAndEmptyArrays: true,
-            },
-          },
-          {
-            $project: {
-              _id: 0,
-              courseId: "$_id",
-              courseName: "$course.name",
-              count: 1,
-            },
-          },
-          {
-            $sort: {
-              courseName: 1,
-            },
-          },
-        ],
-        as: "studentCountsByCourse",
-      },
-    },
-
-    {
-      $addFields: {
-        studentCourseCount: { $sum: "$studentCountsByCourse.count" },
-      },
-    },
-
+const buildSchoolCountsPipeline = (year) => [
+    ...schoolEnrollmentStages(year),
     {
       $lookup: {
         from: "employees",
@@ -459,13 +246,8 @@ const buildSchoolCountsPipeline = async () => {
       },
     },
 
-    {
-      $project: {
-        activeStudentsTmp: 0,
-      },
-    },
+
   ];
-};
 
 const buildSchoolPopulatePipeline = () => {
   return [
@@ -531,7 +313,7 @@ const buildSchoolFinalProjectStage = () => {
       supervisorId: 1,
       districtStateId: { district: 1, state: 1 },
 
-      studentCount: 1,
+      studentCount: 1, studentAcademicYear: 1,
       studentCountsByCourse: 1,
       employeeCount: 1,
       employeeCountsByRole: 1,
@@ -565,7 +347,8 @@ const getSchools = async (req, res) => {
     const limit = Math.min(Math.max(parseInt(req.query.limit || "200", 10), 1), 500);
     const skip = (page - 1) * limit;
 
-    const schoolCountsPipeline = await buildSchoolCountsPipeline();
+    const { active } = await resolveAcademicYearSelection();
+    const schoolCountsPipeline = buildSchoolCountsPipeline(active);
     const pipeline = [
       { $match: filter },
       ...schoolCountsPipeline,
@@ -581,6 +364,7 @@ const getSchools = async (req, res) => {
 
     return res.status(200).json({ success: true, schools: normalizedSchools });
   } catch (error) {
+    if (error.status === 409) return res.status(409).json({ success: false, code: error.code, error: error.message });
     console.log(error);
     return res.status(500).json({ success: false, error: "get schools server error" });
   }
@@ -618,7 +402,8 @@ const getBySchFilter = async (req, res) => {
       if (!isObjectId(supervisorId)) {
         return res.status(400).json({ success: false, error: "Invalid supervisorId" });
       }
-      baseMatch.supervisorId = new mongoose.Types.ObjectId(supervisorId);
+      const supervisor = await Supervisor.findById(supervisorId).select("userId").lean();
+      baseMatch.supervisorId = { $in: [new mongoose.Types.ObjectId(supervisorId), supervisor?.userId].filter(Boolean) };
     }
 
     // ✅ status normalize
@@ -647,7 +432,8 @@ const getBySchFilter = async (req, res) => {
       dsState = parts[1] || "";
     }
 
-    const schoolCountsPipeline = await buildSchoolCountsPipeline();
+    const { active } = await resolveAcademicYearSelection();
+    const schoolCountsPipeline = buildSchoolCountsPipeline(active);
 
     const pipeline = [
       { $match: baseMatch },
@@ -717,6 +503,7 @@ const getBySchFilter = async (req, res) => {
 
     return res.status(200).json({ success: true, schools: normalizedSchools });
   } catch (error) {
+    if (error.status === 409) return res.status(409).json({ success: false, code: error.code, error: error.message });
     console.log(error);
     return res
       .status(500)
@@ -750,6 +537,7 @@ const getSchoolsFromCache = async (req, res) => {
 
     return res.status(200).json({ success: true, schools });
   } catch (error) {
+    if (error.status === 409) return res.status(409).json({ success: false, code: error.code, error: error.message });
     console.log(error);
     return res.status(500).json({ success: false, error: "get schools server error" });
   }
@@ -933,11 +721,12 @@ export const getSchoolListReport = async (req, res) => {
     if (filteredSupervisor) match.supervisorId = { $in: [filteredSupervisor._id, filteredSupervisor.userId?._id].filter(Boolean) };
     if (filters.districtStateId) match.districtStateId = new mongoose.Types.ObjectId(filters.districtStateId);
     if (filters.status) match.active = filters.status;
+    const { active } = await resolveAcademicYearSelection();
     const projection = buildSchoolFinalProjectStage();
     projection.$project._reportSupervisorRef = 1;
     const schools = await School.aggregate([
       { $match: match }, { $set: { _reportSupervisorRef: "$supervisorId" } },
-      ...await buildSchoolCountsPipeline(), ...buildSchoolPopulatePipeline(),
+      ...buildSchoolCountsPipeline(active), ...buildSchoolPopulatePipeline(),
       projection, { $sort: { code: 1, _id: 1 } },
     ]);
     // Some older Niswans store the Supervisor's User ID. Resolve both forms
@@ -975,7 +764,7 @@ export const getSchoolListReport = async (req, res) => {
     ]);
     if ((filters.supervisorId && !supervisor) || (filters.districtStateId && !districtState)) throw new SchoolReportError("NR_INVALID_FILTER");
     return res.json({ success: true, report: {
-      generatedAt: new Date().toISOString(), filters: { ...filters, districtStateName: districtState ? [districtState.district, districtState.state].filter(Boolean).join(", ") : "" },
+      studentAcademicYear: active.acYear, generatedAt: new Date().toISOString(), filters: { ...filters, districtStateName: districtState ? [districtState.district, districtState.state].filter(Boolean).join(", ") : "" },
       supervisor: supervisor ? { recordId: String(supervisor._id), code: supervisor.supervisorId, name: supervisor.userId?.name || "", contact: supervisor.contactNumber == null ? "" : String(supervisor.contactNumber) } : null,
       showSupervisorColumn: !supervisor, showSupervisorDetails: access.role !== "supervisor", totalNiswans: rows.length,
       totalStudents: rows.reduce((sum, row) => sum + row.studentCount, 0), totalStaff: rows.reduce((sum, row) => sum + row.employeeCount, 0), rows,
