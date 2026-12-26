@@ -1,3 +1,4 @@
+import { optionalRedis } from "../services/activeEnrollment.js";
 import { schoolEnrollmentStages } from "../services/activeEnrollment.js";
 import { resolveAcademicYearSelection } from "../utils/academicYearSelection.js";
 import { hasNiswanLabelFields, loadSchoolLookup } from "../services/schoolLookupService.js";
@@ -513,28 +514,12 @@ const getBySchFilter = async (req, res) => {
 
 const getSchoolsFromCache = async (req, res) => {
   try {
-    const redis = await getRedis();
-
-    let schools = [];
-    try {
-      const cached = await redis.get("schools");
-      schools = cached ? JSON.parse(cached) : [];
-    } catch {
-      schools = [];
-    }
-
-    // ✅ Fallback to DB if cache empty (optional but recommended)
-    if (!hasNiswanLabelFields(schools)) {
+    let schools = await optionalRedis(async redis => JSON.parse(await redis.get("schools")));
+    if (!Array.isArray(schools) || !schools.length ||
+        !(hasNiswanLabelFields(schools) && schools.every(row => row._id && typeof row.nameEnglish === "string"))) {
       schools = await loadSchoolLookup();
-
-      // ✅ refresh cache (best-effort)
-      try {
-        await redis.set("schools", JSON.stringify(schools), { EX: 60 * 10 }); // 10 min
-      } catch {
-        // ignore cache write errors
-      }
+      await optionalRedis(redis => redis.set("schools", JSON.stringify(schools), { EX: 60 * 10 }));
     }
-
     return res.status(200).json({ success: true, schools });
   } catch (error) {
     if (error.status === 409) return res.status(409).json({ success: false, code: error.code, error: error.message });

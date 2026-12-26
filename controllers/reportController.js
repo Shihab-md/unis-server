@@ -10,7 +10,7 @@ import AcademicYear from "../models/AcademicYear.js";
 import Academic from "../models/Academic.js";
 import Account from "../models/Account.js";
 
-import getRedis from "../db/redis.js";
+import { optionalRedis } from "../services/activeEnrollment.js";
 import { sendCSV, sendXLSX, sendXLSXMulti } from "../utils/reportExport.js";
 import { getNiswanSchoolFilter } from "../config/organizationPolicy.js";
 
@@ -417,10 +417,10 @@ async function getReportsHomeLogic(req, { useCache = false } = {}) {
       filters.hostel,
     ]);
 
-    const redis = useCache ? await getRedis().catch(() => null) : null;
-    if (redis) {
-      const cached = await redis.get(cacheKey);
-      if (cached) return JSON.parse(cached);
+    if (useCache) {
+      const cached = await optionalRedis(async redis => JSON.parse(await redis.get(cacheKey)));
+      if (cached?.success === true && cached.financialVisible === financialVisible &&
+          cached.kpis && cached.filters) return cached;
     }
 
     const { keys: monthKeys, startDate, monthStart } = buildMonthKeys(filters.months);
@@ -556,9 +556,7 @@ async function getReportsHomeLogic(req, { useCache = false } = {}) {
       latestAdmissions: previewLatestAdmissions,
     };
 
-    if (redis) {
-      await redis.set(cacheKey, JSON.stringify(result), { EX: 60 });
-    }
+    if (useCache) await optionalRedis(redis => redis.set(cacheKey, JSON.stringify(result), { EX: 60 }));
 
     return result;
   } catch (e) {
@@ -727,10 +725,10 @@ async function getNiswanReportLogic(req, { useCache = false } = {}) {
       filters.hostel,
     ]);
 
-    const redis = useCache ? await getRedis().catch(() => null) : null;
-    if (redis) {
-      const cached = await redis.get(cacheKey);
-      if (cached) return JSON.parse(cached);
+    if (useCache) {
+      const cached = await optionalRedis(async redis => JSON.parse(await redis.get(cacheKey)));
+      if (cached?.success === true && cached.financialVisible === financialVisible &&
+          Array.isArray(cached.rows) && cached.summary) return cached;
     }
 
     const schoolQuery =
@@ -756,7 +754,7 @@ async function getNiswanReportLogic(req, { useCache = false } = {}) {
           ...(financialVisible ? { totalFeesPaid: 0, totalUnpaid: 0 } : {}),
         },
       };
-      if (redis) await redis.set(cacheKey, JSON.stringify(empty), { EX: 60 });
+      if (useCache) await optionalRedis(redis => redis.set(cacheKey, JSON.stringify(empty), { EX: 60 }));
       return empty;
     }
 
@@ -866,9 +864,7 @@ async function getNiswanReportLogic(req, { useCache = false } = {}) {
 
     const result = { success: true, financialVisible, rows, summary };
 
-    if (redis) {
-      await redis.set(cacheKey, JSON.stringify(result), { EX: 60 });
-    }
+    if (useCache) await optionalRedis(redis => redis.set(cacheKey, JSON.stringify(result), { EX: 60 }));
 
     return result;
   } catch (e) {
