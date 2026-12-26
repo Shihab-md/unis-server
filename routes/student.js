@@ -1,3 +1,4 @@
+import { invalidateStrength } from "../services/activeEnrollment.js";
 import { getStudentCourseChange, previewStudentCourseChange, saveStudentCourseChange } from "../controllers/studentCourseChangeController.js";
 import express from 'express'
 import authMiddleware from '../middleware/authMiddlware.js'
@@ -31,6 +32,22 @@ const router = express.Router()
 router.get('/', authMiddleware,
   requirePermission(PERMISSIONS.STUDENT_VIEW, 'You do not have permission to view Students.'),
   requireGlobalStudentRead, getStudents)
+
+// Add/import already increment the generation within each admission
+// transaction. A successful edit, transfer, promotion or delete also
+// invalidates prior counts across application instances.
+router.use((req, res, next) => {
+  if (!["PUT", "POST", "PATCH", "DELETE"].includes(req.method) ||
+      ["/add", "/import", "/markFeesPaid"].includes(req.path) || req.path.endsWith("/preview")) return next();
+  const send = res.json.bind(res);
+  res.json = async payload => {
+    if (res.statusCode < 400 && payload?.success !== false) {
+      await invalidateStrength().catch(err => console.warn("[enrollment-cache]", err.name));
+    }
+    return send(payload);
+  };
+  next();
+});
 
 router.post('/add', authMiddleware,
   auditMutation({ action: 'STUDENT_CREATE', resourceType: 'Student' }),

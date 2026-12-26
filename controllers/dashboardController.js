@@ -1,5 +1,5 @@
-import getRedis from "../db/redis.js";
-import Student from "../models/Student.js";
+import { countEnrolled, optionalRedis } from "../services/activeEnrollment.js";
+import { resolveAcademicYearSelection } from "../utils/academicYearSelection.js";
 import Employee from "../models/Employee.js";
 import School from "../models/School.js";
 import Supervisor from "../models/Supervisor.js";
@@ -34,65 +34,30 @@ const buildEmptySummary = () => ({
   totalCertificates: "0",
 });
 
-const getGlobalSummary = async () => {
-  const redis = await getRedis();
-
-  const keys = [
-    "totalEmployees",
-    "totalSupervisors",
-    "totalSchools",
-    "totalStudents",
-    "totalCertificates",
-  ];
-
-  const vals = await redis.mGet(keys);
-
-  let [
-    totalEmployees,
-    totalSupervisors,
-    totalSchools,
-    totalStudents,
-    totalCertificates,
-  ] = vals;
-
-  if (
-    [
-      totalEmployees,
-      totalSupervisors,
-      totalSchools,
-      totalStudents,
-      totalCertificates,
-    ].some((v) => v === null)
-  ) {
-    totalEmployees = String(await Employee.countDocuments({ active: "Active" }));
-    totalSupervisors = String(
-      await Supervisor.countDocuments({ active: "Active" })
-    );
-
-    totalSchools = String(
-      await School.countDocuments(getNiswanSchoolFilter())
-    );
-
-    totalStudents = String(await Student.countDocuments());
-    totalCertificates = String(await Certificate.countDocuments());
-
-    await redis.set("totalEmployees", totalEmployees, { EX: 60 });
-    await redis.set("totalSupervisors", totalSupervisors, { EX: 60 });
-    await redis.set("totalSchools", totalSchools, { EX: 60 });
-    await redis.set("totalStudents", totalStudents, { EX: 60 });
-    await redis.set("totalCertificates", totalCertificates, { EX: 60 });
-  }
-
-  return {
-    totalEmployees,
-    totalSupervisors,
-    totalSchools,
-    totalStudents,
-    totalCertificates,
-  };
+const readCards = async (queries) => {
+  const keys = Object.keys(queries);
+  const cached = await optionalRedis(r => r.mGet(keys));
+  const values = await Promise.all(keys.map(async (key, i) => {
+    if (cached?.[i] != null) return cached[i];
+    const value = String(await queries[key]());
+    await optionalRedis(r => r.set(key, value, { EX: 60 }));
+    return value;
+  }));
+  return Object.fromEntries(keys.map((key, i) => [key, values[i]]));
 };
 
-const getSupervisorSummary = async (userId) => {
+const getGlobalSummary = async (year) => {
+  const cards = await readCards({
+    totalEmployees: () => Employee.countDocuments({ active: "Active" }),
+    totalSupervisors: () => Supervisor.countDocuments({ active: "Active" }),
+    totalSchools: () => School.countDocuments(getNiswanSchoolFilter()),
+    totalCertificates: () => Certificate.countDocuments(),
+  });
+  const ids = year ? await School.distinct("_id", getNiswanSchoolFilter()) : [];
+  return { ...cards, totalStudents: year ? String(await countEnrolled(year, ids, "hq")) : "0" };
+};
+
+const getSupervisorSummary = async (userId, year) => {
   const supervisor = await Supervisor.findOne({
     userId,
     active: "Active",
@@ -128,9 +93,7 @@ const getSupervisorSummary = async (userId) => {
       active: "Active",
     }),
 
-    Student.countDocuments({
-      schoolId: { $in: schoolIds },
-    }),
+    year ? countEnrolled(year, schoolIds, "supervisor:" + userId) : 0,
   ]);
 
   return {
@@ -142,7 +105,7 @@ const getSupervisorSummary = async (userId) => {
   };
 };
 
-const getSchoolLinkedRoleSummary = async (userId) => {
+const getSchoolLinkedRoleSummary = async (userId, year) => {
   const employee = await Employee.findOne({
     userId,
     active: "Active",
@@ -161,10 +124,8 @@ const getSchoolLinkedRoleSummary = async (userId) => {
       active: "Active",
     }),
 
-    Student.countDocuments({
-      schoolId: employee.schoolId,
-      active: "Active",
-    }),
+    year && await School.exists({ _id: employee.schoolId, ...getNiswanSchoolFilter() })
+      ? countEnrolled(year, [employee.schoolId], "niswan") : 0,
   ]);
 
   return {
@@ -181,19 +142,30 @@ const getSummary = async (req, res) => {
     const role = String(req.user?.role || "").toLowerCase();
     const userId = req.user?._id;
 
+    const permissionSet = new Set(await getRolePermissions(role));
+    let year = null;
+    let studentCountError = null;
+    if (role !== "guest" && permissionSet.has(PERMISSIONS.STUDENT_VIEW)) {
+      try { year = (await resolveAcademicYearSelection()).active; }
+      catch (error) {
+        if (error.status !== 409) throw error;
+        studentCountError = error.code;
+      }
+    }
+    res.setHeader("Cache-Control", "private, no-store");
     let summary;
 
     if (["superadmin", "hqadmin", "accountant", "hquser"].includes(role)) {
       if (role === "superadmin") {
-        summary = await getGlobalSummary();
+        summary = await getGlobalSummary(year);
       } else {
         const access = await getAccessContext(req.user);
-        summary = access?.isHQ && access?.isActive ? await getGlobalSummary() : buildEmptySummary();
+        summary = access?.isHQ && access?.isActive ? await getGlobalSummary(year) : buildEmptySummary();
       }
     } else if (role === "supervisor") {
-      summary = await getSupervisorSummary(userId);
+      summary = await getSupervisorSummary(userId, year);
     } else if (SCHOOL_LINKED_ROLES.has(role)) {
-      summary = await getSchoolLinkedRoleSummary(userId);
+      summary = await getSchoolLinkedRoleSummary(userId, year);
     } else {
       summary = buildEmptySummary();
     }
@@ -201,7 +173,7 @@ const getSummary = async (req, res) => {
     // Phase 2.1: keep the dashboard endpoint shared by all authenticated roles,
     // but do not return core-module counts after that module's view permission
     // has been removed. Scope is still calculated exactly as before above.
-    const permissionSet = new Set(await getRolePermissions(role));
+
     const visibleSummary = { ...summary };
 
     if (!permissionSet.has(PERMISSIONS.EMPLOYEE_VIEW)) visibleSummary.totalEmployees = "0";
@@ -213,6 +185,8 @@ const getSummary = async (req, res) => {
     return res.status(200).json({
       success: true,
       ...visibleSummary,
+      ...(studentCountError ? { totalStudents: null, studentCountError } : {}),
+      ...(year ? { studentAcademicYear: { _id: String(year._id), label: year.acYear } } : {}),
     });
   } catch (e) {
     console.log("[getSummary] error:", e?.message || e);
@@ -225,37 +199,14 @@ const getSummary = async (req, res) => {
 
 const getMasterSummary = async (req, res) => {
   try {
-    const redis = await getRedis();
-
-    let totalInstitutes = await redis.get("totalInstitutes");
-    let totalCourses = await redis.get("totalCourses");
-    let totalAcademicYears = await redis.get("totalAcademicYears");
-    let totalTemplates = await redis.get("totalTemplates");
-    let totalDistrictStates = await redis.get("totalDistrictStates");
-    let totalGrades = await redis.get("totalGrades");
-
-    if (
-      totalInstitutes === null ||
-      totalCourses === null ||
-      totalAcademicYears === null ||
-      totalTemplates === null ||
-      totalDistrictStates === null ||
-      totalGrades === null
-    ) {
-      totalInstitutes = String(await Institute.countDocuments());
-      totalCourses = String(await Course.countDocuments());
-      totalAcademicYears = String(await AcademicYear.countDocuments());
-      totalTemplates = String(await Template.countDocuments());
-      totalDistrictStates = String(await DistrictState.countDocuments());
-      totalGrades = String(await Grade.countDocuments());
-
-      await redis.set("totalInstitutes", totalInstitutes, { EX: 60 });
-      await redis.set("totalCourses", totalCourses, { EX: 60 });
-      await redis.set("totalAcademicYears", totalAcademicYears, { EX: 60 });
-      await redis.set("totalTemplates", totalTemplates, { EX: 60 });
-      await redis.set("totalDistrictStates", totalDistrictStates, { EX: 60 });
-      await redis.set("totalGrades", totalGrades, { EX: 60 });
-    }
+    const { totalInstitutes, totalCourses, totalTemplates, totalDistrictStates, totalGrades } = await readCards({
+      totalInstitutes: () => Institute.countDocuments(),
+      totalCourses: () => Course.countDocuments(),
+      totalTemplates: () => Template.countDocuments(),
+      totalDistrictStates: () => DistrictState.countDocuments(),
+      totalGrades: () => Grade.countDocuments(),
+    });
+    const totalAcademicYears = String(await AcademicYear.countDocuments());
 
     const permissions = await getRolePermissions(req.user?.role);
     const visible = (permission, value) => permissions.includes(permission) ? value : "0";

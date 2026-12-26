@@ -9,7 +9,7 @@ import School from "../models/School.js";
 import Supervisor from "../models/Supervisor.js";
 import bcrypt from "bcrypt";
 import getRedis from "../db/redis.js"
-import { toCamelCase, parseDate } from "./commonController.js";
+import { normalizePersonalName, normalizeProfileText, toCamelCase, parseDate } from "./commonController.js";
 import { validateActualDate, validateActualDateOrder } from "../utils/dateRules.js";
 import { HQ_EMPLOYEE_ROLE_SET } from "../config/rolePolicy.js";
 import {
@@ -107,7 +107,7 @@ const addEmployee = async (req, res) => {
 
   try {
     const {
-      name,
+      name: rawName,
       email,
       schoolId,
       role,
@@ -127,6 +127,8 @@ const addEmployee = async (req, res) => {
       bankAccountDetails,
       password,
     } = req.body;
+    const name = normalizePersonalName(rawName);
+    if (!name) return res.status(400).json({ success: false, error: "Name is required." });
 
 
     const dobValidation = validateActualDate(dob, "Date of Birth");
@@ -221,7 +223,7 @@ const addEmployee = async (req, res) => {
       const newUser = await User.create(
         [
           {
-            name: toCamelCase(name),
+            name,
             email: emailNorm,
             password: hashPassword,
             role: roleNorm,
@@ -243,8 +245,8 @@ const addEmployee = async (req, res) => {
             contactNumber,
             address: toCamelCase(address),
             designation: toCamelCase(roleNorm),
-            qualification: toCamelCase(qualification),
-            fatherGuardianName: fatherGuardianName ? toCamelCase(fatherGuardianName) : "",
+            qualification: normalizeProfileText(qualification),
+            fatherGuardianName: fatherGuardianName ? normalizePersonalName(fatherGuardianName) : "",
             dob,
             gender,
             maritalStatus,
@@ -397,15 +399,15 @@ const importEmployeesData = async (req, res) => {
       const schoolIdRaw = safeStr(r.schoolId);
       const employeeId = safeStr(r.employeeId);
 
-      const name = toCamelCase(safeStr(r.name));
+      const name = normalizePersonalName(safeStr(r.name));
       const email = safeStr(r.email).toLowerCase();
       const password = safeStr(r.password);
 
       const contactNumberRaw = safeStr(r.contactNumber);
       const address = toCamelCase(safeStr(r.address));
       const role = safeStr(r.role).toLowerCase();
-      const qualification = toCamelCase(safeStr(r.qualification));
-      const fatherGuardianName = toCamelCase(safeStr(r.fatherGuardianName));
+      const qualification = normalizeProfileText(safeStr(r.qualification));
+      const fatherGuardianName = normalizePersonalName(safeStr(r.fatherGuardianName));
       const otherDesignation = safeStr(r.otherDesignation);
       const activitiesCarriedOut = safeStr(r.activitiesCarriedOut);
       const bankAccountDetails = safeStr(r.bankAccountDetails);
@@ -855,7 +857,7 @@ const getEmployee = async (req, res) => {
 const updateEmployee = async (req, res) => {
   try {
     const { id } = req.params;
-    const { name,
+    const { name: rawName,
       schoolId,
       employeeId,
       contactNumber,
@@ -873,6 +875,8 @@ const updateEmployee = async (req, res) => {
       activitiesCarriedOut,
       bankAccountDetails,
       role, active } = req.body;
+    const name = normalizePersonalName(rawName);
+    if (!name) return res.status(400).json({ success: false, error: "Name is required." });
 
 
     const dobValidation = validateActualDate(dob, "Date of Birth");
@@ -940,10 +944,10 @@ const updateEmployee = async (req, res) => {
       });
 
       updateUser = await User.findByIdAndUpdate({ _id: employee.userId },
-        { name: toCamelCase(name), role: role, profileImage: blob.downloadUrl, })
+        { name, role: role, profileImage: blob.downloadUrl, })
     } else {
       updateUser = await User.findByIdAndUpdate({ _id: employee.userId },
-        { name: toCamelCase(name), role: role, })
+        { name, role: role, })
     }
 
     const updateEmployee = await Employee.findByIdAndUpdate({ _id: id }, {
@@ -955,8 +959,8 @@ const updateEmployee = async (req, res) => {
       contactNumber,
       address: toCamelCase(address),
       designation: toCamelCase(role),
-      qualification: toCamelCase(qualification),
-      fatherGuardianName: fatherGuardianName ? toCamelCase(fatherGuardianName) : "",
+      qualification: normalizeProfileText(qualification),
+      fatherGuardianName: fatherGuardianName ? normalizePersonalName(fatherGuardianName) : "",
       dob,
       gender,
       maritalStatus,

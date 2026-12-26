@@ -1,81 +1,49 @@
-import { isHostelFeeHead } from "../utils/hostelFeePolicy.js";
+import { isHostelFeeHead } from "../utils/invoiceBillingPolicy.js";
 import Numbering from "../models/Numbering.js";
 import FeeStructure from "../models/FeeStructure.js";
 import FeeInvoice from "../models/FeeInvoice.js";
 
+// Names and qualifications are user-entered text, not labels. Keep initials,
+// punctuation, letter case and Unicode (including combining marks) intact.
+export function normalizeProfileText(value) {
+  if (typeof value !== "string") return null;
+  return value.trim().replace(/\s+/g, " ") || null;
+}
+
+// Capitalize only fully lowercase name parts. Edit in place, keeping
+// separators, intentional mixed case and the original order of every word.
+export function normalizePersonalName(value) {
+  const text = normalizeProfileText(value);
+  if (!text) return null;
+
+  return text.replace(/(^|[ .’'-])([\p{L}\p{M}]+)(?=$|[ .,’'-])/gu, (match, separator, part) => {
+    if (!/^\p{Script=Latin}/u.test(part) || part !== part.toLowerCase()) return match;
+    const first = part[0].toUpperCase();
+    // Avoid expanding one letter into several (for example, sharp s).
+    return first.length === 1 ? separator + first + part.slice(1) : match;
+  });
+}
+
+function titleCasePart(part) {
+  if (!part) return part;
+  const lower = part.toLowerCase();
+  return lower.charAt(0).toUpperCase() + lower.slice(1);
+}
+
 export function toCamelCase(inputString) {
   if (!inputString) return null;
 
-  const original = inputString.trim().replace(/\s+/g, " ");
-
-  const titleCaseUnderscorePart = (part) => {
-    if (!part) return part;
-
-    // Keep acronyms like UNIS, API, HR as-is
-    if (/^[A-Z]{2,}$/.test(part)) return part;
-
-    // For underscore parts like "level1" => "Level1"
-    const lower = part.toLowerCase();
-    return lower.charAt(0).toUpperCase() + lower.slice(1);
-  };
-
-  // Helper: title-case a single token, but keep all-caps acronyms as-is
-  const titleCaseToken = (token) => {
-    if (!token) return token;
-
-    // ✅ Handle underscore names separately:
-    // "makthab_level1" => "Makthab_Level1"
-    // "Makthab_Level1" => "Makthab_Level1"
-    if (token.includes("_")) {
-      return token
-        .split("_")
-        .map(titleCaseUnderscorePart)
-        .join("_");
-    }
-
-    // Keep acronyms like UNIS, API, HR (2+ letters, all caps)
+  // Format each label token independently. Never substitute a word from an
+  // earlier split: spacing around initials can change the number of words.
+  return inputString.trim().split(/\s+/).map((token) => {
+    if (token.includes(".")) return token;
+    if (token.includes("_")) return token.split("_").map(titleCasePart).join("_");
     if (/^[A-Z]{2,}$/.test(token)) return token;
-
-    // ✅ Treat codes like "Un020006772" as code => "UN020006772"
-    // (2+ letters followed by 1+ digits; no spaces)
     if (/^[A-Za-z]{2,}\d+$/.test(token)) return token.toUpperCase();
-
-    // Otherwise normal Title Case
-    const lower = token.toLowerCase();
-    return lower.charAt(0).toUpperCase() + lower.slice(1);
-  };
-
-  // 1) Normalize spaces around dots (initials)
-  let s = original.replace(/\s*\.\s*/g, ".");
-
-  // 2) Fix initials blocks while preserving original letters:
-  // "R. M." -> "R.M.", "r.m." -> "R.M.", "A.r.nasar" -> "A.R.Nasar"
-  s = s.toLowerCase();
-
-  // Uppercase sequences like "r.m." "a.r." etc.
-  s = s.replace(/\b(?:[a-z]\.)+(?=[a-z])/g, (m) => m.toUpperCase());
-
-  // Add a space if initials got glued to next word: "R.M.Salman" -> "R.M. Salman"
-  s = s.replace(/(\b(?:[A-Z]\.)+)(?=[a-z])/g, "$1 ");
-
-  // 3) Now rebuild word-by-word, preserving acronyms from the ORIGINAL input
-  const originalTokens = original.split(" ");
-  const processedTokens = s.split(" ");
-
-  const out = processedTokens.map((tok, i) => {
-    const origTok = originalTokens[i] ?? "";
-
-    // Keep acronyms exactly as user typed if that original token was all-caps
-    if (/^[A-Z]{2,}$/.test(origTok)) return origTok;
-
-    // Also keep initials like "R.M." as-is
-    if (/^(?:[A-Z]\.)+$/.test(tok)) return tok;
-
-    // Title/case
-    return titleCaseToken(tok);
-  });
-
-  return out.join(" ");
+    // Keep mixed-case abbreviations such as BSc, MTech and PhD in labels.
+    if (/^[A-Z][a-z]*[A-Z]/.test(token)) return token;
+    return titleCasePart(token);
+  }).join(" ");
 }
 
 export const getNextNumber = async ({ name, prefix, pad, session } = {}) => {
@@ -114,10 +82,7 @@ export const createInvoiceFromStructure = async ({
   }
 
   const items = structure.heads.filter((head) => !isHostelFeeHead(head)).map((h) => {
-    const netAmount = Number(h.amount ?? 0);
-    if (!Number.isFinite(netAmount) || netAmount < 0) {
-      const error = new Error("Invalid billable fee head amount"); error.code = "FEE_STRUCTURE_INVALID"; throw error;
-    }
+    const netAmount = Number(h.amount || 0);
     return {
       headCode: h.headCode,
       headName: h.headName,
@@ -133,9 +98,6 @@ export const createInvoiceFromStructure = async ({
     const error = new Error("No billable course fee heads"); error.code = "FEE_STRUCTURE_EMPTY"; throw error;
   }
   const total = items.reduce((s, x) => s + Number(x.netAmount || 0), 0);
-  if (!Number.isFinite(total)) {
-    const error = new Error("Invalid billable fee total"); error.code = "FEE_STRUCTURE_INVALID"; throw error;
-  }
 
   const invoiceNo = await getNextNumber({
     name: "Invoice",

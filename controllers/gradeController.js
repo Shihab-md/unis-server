@@ -1,3 +1,4 @@
+import { optionalRedis } from "../services/activeEnrollment.js";
 import Grade from "../models/Grade.js";
 import getRedis from "../db/redis.js";
 
@@ -69,30 +70,14 @@ export const getGrades = async (req, res) => {
 
 export const getGradesFromCache = async (req, res) => {
   try {
-    const redis = await getRedis();
-    let grades = [];
-    try {
-      const cached = await redis.get("grades");
-      grades = cached ? JSON.parse(cached) : [];
-    } catch {
-      grades = [];
-    }
-
-    grades = Array.isArray(grades)
-      ? grades.filter((grade) => clean(grade?.active || "Active") === "Active")
-      : [];
-
-    if (grades.length === 0) {
+    let grades = await optionalRedis(async redis => JSON.parse(await redis.get("grades")));
+    if (!Array.isArray(grades) || !grades.length ||
+        !(grades.every(row => row?._id && row.grade && clean(row.active) === "Active"))) {
       grades = await Grade.find({ active: "Active" })
         .sort({ displayOrder: 1, minMarkPercentage: -1, minAttendancePercentage: -1, grade: 1 })
         .lean();
-      try {
-        await redis.set("grades", JSON.stringify(grades), { EX: 60 * 30 });
-      } catch {
-        // Best-effort cache only.
-      }
+      await optionalRedis(redis => redis.set("grades", JSON.stringify(grades), { EX: 60 * 30 }));
     }
-
     return res.status(200).json({ success: true, grades });
   } catch (error) {
     console.log("[grade] getGradesFromCache", error);

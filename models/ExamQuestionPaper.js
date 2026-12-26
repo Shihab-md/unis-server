@@ -35,6 +35,8 @@ const examQuestionPaperSchema = new Schema(
     instructions: { type: String, default: "", trim: true },
     publicationStatus: { type: String, enum: ["Draft", "Published", "Closed"], default: "Draft", index: true },
 
+    // Serializes downloads with edits/deletion; existing documents start at zero.
+    accessRevision: { type: Number, default: 0 },
     createdBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
     updatedBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
   },

@@ -1,6 +1,7 @@
+import { optionalRedis } from "../services/activeEnrollment.js";
 import Institute from "../models/Institute.js";
 import getRedis from "../db/redis.js"
-import { toCamelCase } from "./commonController.js";
+import { normalizePersonalName, toCamelCase } from "./commonController.js";
 
 const addInstitute = async (req, res) => {
   try {
@@ -33,9 +34,9 @@ const addInstitute = async (req, res) => {
       email,
       address: toCamelCase(address),
       district: toCamelCase(district),
-      incharge1: toCamelCase(incharge1),
+      incharge1: normalizePersonalName(incharge1),
       incharge1Number,
-      incharge2: toCamelCase(incharge2),
+      incharge2: normalizePersonalName(incharge2),
       incharge2Number,
     });
 
@@ -72,9 +73,12 @@ const getInstitutes = async (req, res) => {
 
 const getInstitutesFromCache = async (req, res) => {
   try {
-    const redis = await getRedis();
-    const institutes = JSON.parse(await redis.get('institutes'));
-    //  console.log(institutes)
+    let institutes = await optionalRedis(async redis => JSON.parse(await redis.get("institutes")));
+    if (!Array.isArray(institutes) || !institutes.length ||
+        !(institutes.every(row => row?._id && typeof row.name === "string"))) {
+      institutes = await Institute.find().sort({ iCode: 1 }).select("_id name type iCode").lean();
+      await optionalRedis(redis => redis.set("institutes", JSON.stringify(institutes), { EX: 60 * 30 }));
+    }
     return res.status(200).json({ success: true, institutes });
   } catch (error) {
     return res
@@ -123,9 +127,9 @@ const updateInstitute = async (req, res) => {
       email,
       address: toCamelCase(address),
       district: toCamelCase(district),
-      incharge1: toCamelCase(incharge1),
+      incharge1: normalizePersonalName(incharge1),
       incharge1Number,
-      incharge2: toCamelCase(incharge2),
+      incharge2: normalizePersonalName(incharge2),
       incharge2Number,
     })
 

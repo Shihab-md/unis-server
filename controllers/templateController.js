@@ -1,3 +1,4 @@
+import { optionalRedis } from "../services/activeEnrollment.js";
 import multer from "multer";
 import { put } from "@vercel/blob";
 import { getBlobReadWriteToken } from "../utils/runtimeEnvironment.js";
@@ -205,20 +206,15 @@ const getTemplates = async (req, res) => {
 
 const getTemplatesFromCache = async (req, res) => {
   try {
-    const redis = await getRedis();
-    const cachedTemplates = JSON.parse(await redis.get("templates"));
-
-    if (Array.isArray(cachedTemplates)) {
-      return res.status(200).json({ success: true, templates: cachedTemplates });
+    let templates = await optionalRedis(async redis => JSON.parse(await redis.get("templates")));
+    if (!Array.isArray(templates) || !templates.length ||
+        !(templates.every(row => row?._id && typeof row.template === "string" && row.courseId?._id))) {
+      templates = await Template.find()
+        .select("_id courseId certificateFees templateModule marksheetType template details version")
+        .populate({ path: "courseId", select: "code name" })
+        .lean();
+      await optionalRedis(redis => redis.set("templates", JSON.stringify(templates), { EX: 60 * 30 }));
     }
-
-    const templates = await Template.find()
-      .select("_id courseId certificateFees templateModule marksheetType template details version")
-      .populate({ path: "courseId", select: "code name" })
-      .lean();
-
-    await redis.set("templates", JSON.stringify(templates), { EX: 60 * 30 });
-
     return res.status(200).json({ success: true, templates });
   } catch (error) {
     return res

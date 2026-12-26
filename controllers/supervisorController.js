@@ -1,13 +1,14 @@
+import { optionalRedis, schoolEnrollmentStages } from "../services/activeEnrollment.js";
 import multer from "multer";
 import { put } from "@vercel/blob";
 import { getBlobReadWriteToken } from "../utils/runtimeEnvironment.js";
 import Supervisor from "../models/Supervisor.js";
 import User from "../models/User.js";
 import School from "../models/School.js";
-import { ORGANIZATION_TYPES, SCHOOL_RECORD_TYPES, getNiswanSchoolFilter } from "../config/organizationPolicy.js";
+import { ORGANIZATION_TYPES, getNiswanSchoolFilter } from "../config/organizationPolicy.js";
 import bcrypt from "bcrypt";
 import getRedis from "../db/redis.js"
-import { toCamelCase } from "./commonController.js";
+import { normalizePersonalName, normalizeProfileText, toCamelCase } from "./commonController.js";
 import mongoose from "mongoose";
 import { getActiveAcademicYearIdFromCache } from "./academicYearController.js";
 import { validateActualDate, validateActualDateOrder } from "../utils/dateRules.js";
@@ -22,7 +23,7 @@ const addSupervisor = async (req, res) => {
   let savedSupervisor;
   try {
     const {
-      name,
+      name: rawName,
       email,
       supervisorId,
       address,
@@ -43,6 +44,8 @@ const addSupervisor = async (req, res) => {
       jobType,
       remarks
     } = req.body;
+    const name = normalizePersonalName(rawName);
+    if (!name) return res.status(400).json({ success: false, error: "Name is required." });
 
     const dobValidation = validateActualDate(dob, "Date of Birth");
     if (!dobValidation.ok) {
@@ -85,7 +88,7 @@ const addSupervisor = async (req, res) => {
     const hashPassword = await bcrypt.hash(password, 10);
 
     const newUser = new User({
-      name: toCamelCase(name),
+      name,
       email,
       password: hashPassword,
       role: "supervisor",
@@ -100,8 +103,8 @@ const addSupervisor = async (req, res) => {
       address: toCamelCase(address),
       contactNumber,
       routeName: toCamelCase(routeName),
-      qualification: toCamelCase(qualification),
-      fatherGuardianName: fatherGuardianName ? toCamelCase(fatherGuardianName) : "",
+      qualification: normalizeProfileText(qualification),
+      fatherGuardianName: fatherGuardianName ? normalizePersonalName(fatherGuardianName) : "",
       dob,
       gender,
       maritalStatus,
@@ -364,253 +367,51 @@ const getActiveAcYearObjectIdForPipeline = async () => {
 
 //   return new Map(studentCounts.map((x) => [String(x._id), x]));
 // };
-const getSupervisorStudentCountMap = async (schoolMatch) => {
-  const activeAcYearObjectId = await getActiveAcYearObjectIdForPipeline();
-
-  if (!activeAcYearObjectId) {
-    return new Map();
-  }
-
-  const [studentTotals, studentCourseCounts] = await Promise.all([
-    // ✅ Unique active student count by supervisor
-    School.aggregate([
-      { $match: schoolMatch },
-
-      {
-        $lookup: {
-          from: "students",
-          let: { schId: "$_id" },
-          pipeline: [
-            {
-              $match: {
-                $expr: { $eq: ["$schoolId", "$$schId"] },
-                active: "Active",
-              },
-            },
-            {
-              $project: {
-                _id: 1,
-              },
-            },
-          ],
-          as: "activeStudentsTmp",
-        },
-      },
-
-      {
-        $addFields: {
-          schoolStudentCount: { $size: "$activeStudentsTmp" },
-        },
-      },
-
-      {
-        $group: {
-          _id: "$supervisorId",
-          studentCount: { $sum: "$schoolStudentCount" },
-        },
-      },
-    ]),
-
-    // ✅ Course-wise count from active Academic year
-    School.aggregate([
-      { $match: schoolMatch },
-
-      {
-        $lookup: {
-          from: "students",
-          let: { schId: "$_id" },
-          pipeline: [
-            {
-              $match: {
-                $expr: { $eq: ["$schoolId", "$$schId"] },
-                active: "Active",
-              },
-            },
-            {
-              $project: {
-                _id: 1,
-              },
-            },
-          ],
-          as: "activeStudentsTmp",
-        },
-      },
-
-      {
-        $lookup: {
-          from: "academics",
-          let: {
-            studentIds: "$activeStudentsTmp._id",
-          },
-          pipeline: [
-            {
-              $match: {
-                $expr: {
-                  $and: [
-                    { $in: ["$studentId", "$$studentIds"] },
-                    { $eq: ["$acYear", activeAcYearObjectId] },
-                  ],
-                },
-              },
-            },
-
-            {
-              $project: {
-                studentId: 1,
-                courseIds: [
-                  "$courseId1",
-                  "$courseId2",
-                  "$courseId3",
-                  "$courseId4",
-                  "$courseId5",
-                ],
-              },
-            },
-
-            {
-              $project: {
-                studentId: 1,
-                courseIds: {
-                  $filter: {
-                    input: "$courseIds",
-                    as: "cid",
-                    cond: { $ne: ["$$cid", null] },
-                  },
-                },
-              },
-            },
-
-            {
-              $unwind: {
-                path: "$courseIds",
-                preserveNullAndEmptyArrays: false,
-              },
-            },
-
-            // ✅ avoid duplicate same student + same course
-            {
-              $group: {
-                _id: {
-                  studentId: "$studentId",
-                  courseId: "$courseIds",
-                },
-              },
-            },
-
-            {
-              $project: {
-                _id: 0,
-                courseId: "$_id.courseId",
-              },
-            },
-          ],
-          as: "academicCoursesTmp",
-        },
-      },
-
-      {
-        $unwind: {
-          path: "$academicCoursesTmp",
-          preserveNullAndEmptyArrays: false,
-        },
-      },
-
-      {
-        $group: {
-          _id: {
-            supervisorId: "$supervisorId",
-            courseId: "$academicCoursesTmp.courseId",
-          },
-          count: { $sum: 1 },
-        },
-      },
-
-      {
-        $lookup: {
-          from: "courses",
-          localField: "_id.courseId",
-          foreignField: "_id",
-          as: "course",
-        },
-      },
-
-      {
-        $unwind: {
-          path: "$course",
-          preserveNullAndEmptyArrays: true,
-        },
-      },
-
-      {
-        $sort: {
-          "course.name": 1,
-        },
-      },
-
-      {
-        $group: {
-          _id: "$_id.supervisorId",
-
-          studentCountsByCourse: {
-            $push: {
-              courseId: "$_id.courseId",
-              courseName: "$course.name",
-              count: "$count",
-            },
-          },
-
-          studentCourseCount: { $sum: "$count" },
-        },
-      },
-    ]),
+const getSupervisorStudentCountMap = async (match, owners) => {
+  const year = { _id: await getActiveAcYearObjectIdForPipeline() };
+  const schools = await School.aggregate([
+    { $match: match },
+    ...schoolEnrollmentStages(year),
+    { $project: { supervisorId: 1, studentCount: 1, studentCountsByCourse: 1, studentCourseCount: 1 } },
   ]);
-
-  const studentMap = new Map();
-
-  studentTotals.forEach((x) => {
-    studentMap.set(String(x._id), {
-      studentCount: x.studentCount || 0, // unique students
-      studentCourseCount: 0, // all course enrollments
-      studentCountsByCourse: [],
-    });
-  });
-
-  studentCourseCounts.forEach((x) => {
-    const sid = String(x._id);
-
-    const existing = studentMap.get(sid) || {
-      studentCount: 0,
-      studentCourseCount: 0,
-      studentCountsByCourse: [],
-    };
-
-    studentMap.set(sid, {
-      ...existing,
-      studentCourseCount: x.studentCourseCount || 0,
-      studentCountsByCourse: x.studentCountsByCourse || [],
-    });
-  });
-
-  return studentMap;
+  const totals = new Map();
+  for (const school of schools) {
+    const key = owners.get(String(school.supervisorId));
+    if (!key) continue;
+    if (!totals.has(key)) totals.set(key, { studentCount: 0, studentCourseCount: 0, studentCountsByCourse: [] });
+    const group = totals.get(key);
+    group.studentCount += school.studentCount;
+    group.studentCourseCount += school.studentCourseCount;
+    for (const entry of school.studentCountsByCourse) {
+      const course = group.studentCountsByCourse.find(item => String(item.courseId) === String(entry.courseId));
+      if (course) course.count += entry.count;
+      else group.studentCountsByCourse.push(entry);
+    }
+  }
+  for (const group of totals.values()) {
+    group.studentCountsByCourse.sort((a, b) => String(a.courseName || "").localeCompare(b.courseName || ""));
+  }
+  return totals;
 };
 
-const getSupervisorStatsMaps = async (supervisorIds = null) => {
-  const schoolMatch =
-    Array.isArray(supervisorIds) && supervisorIds.length > 0
-      ? { supervisorId: { $in: supervisorIds }, recordType: { $ne: SCHOOL_RECORD_TYPES.LEGACY_HQ } }
-      : { supervisorId: { $ne: null }, recordType: { $ne: SCHOOL_RECORD_TYPES.LEGACY_HQ } };
-
+const getSupervisorStatsMaps = async (supervisors) => {
+  const supervisorIds = supervisors.map(row => row._id);
+  const schoolMatch = { supervisorId: { $in: supervisorIds }, ...getNiswanSchoolFilter() };
+  // Legacy school records use a user id instead of a supervisor record id.
+  const owners = new Map();
+  const refs = [];
+  for (const supervisor of supervisors) {
+    for (const ref of [supervisor._id, supervisor.userId?._id].filter(Boolean)) {
+      owners.set(String(ref), String(supervisor._id));
+      refs.push(ref);
+    }
+  }
   const [schoolCountMap, employeeCountMap, studentCountMap] = await Promise.all([
     getSupervisorSchoolCountMap(schoolMatch),
     getSupervisorEmployeeCountMap(schoolMatch),
-    getSupervisorStudentCountMap(schoolMatch),
+    getSupervisorStudentCountMap({ ...schoolMatch, supervisorId: { $in: refs } }, owners),
   ]);
-
-  return {
-    schoolCountMap,
-    employeeCountMap,
-    studentCountMap,
-  };
+  return { schoolCountMap, employeeCountMap, studentCountMap };
 };
 
 // const attachSupervisorStats = (
@@ -709,7 +510,7 @@ const getSupervisors = async (req, res) => {
       .lean();
 
     const { schoolCountMap, employeeCountMap, studentCountMap } =
-      await getSupervisorStatsMaps();
+      await getSupervisorStatsMaps(supervisors);
 
     const result = attachSupervisorStats(
       supervisors,
@@ -749,7 +550,7 @@ const getBySupFilter = async (req, res) => {
         return res.status(200).json({ success: true, supervisors: [] });
       }
 
-      query._id = school.supervisorId;
+      query.$or = [{ _id: school.supervisorId }, { userId: school.supervisorId }];
     }
 
     if (isValidParam(supStatus)) {
@@ -773,10 +574,10 @@ const getBySupFilter = async (req, res) => {
       return res.status(200).json({ success: true, supervisors: [] });
     }
 
-    const supIds = supervisors.map((s) => s._id);
+
 
     const { schoolCountMap, employeeCountMap, studentCountMap } =
-      await getSupervisorStatsMaps(supIds);
+      await getSupervisorStatsMaps(supervisors);
 
     const result = attachSupervisorStats(
       supervisors,
@@ -796,9 +597,18 @@ const getBySupFilter = async (req, res) => {
 
 const getSupervisorsFromCache = async (req, res) => {
   try {
-    const redis = await getRedis();
-    const supervisors = JSON.parse(await redis.get('supervisors'));
-    // console.log(supervisors);
+    // The lookup expires independently of the dashboard counts. Use the same
+    // limited fields as loadCache, including inactive supervisors for filtering.
+    let supervisors = await optionalRedis(async redis => JSON.parse(await redis.get("supervisors")));
+    if (!Array.isArray(supervisors) || !supervisors.length ||
+        supervisors.some(row => !row?._id || !row.supervisorId || (row.userId && !row.userId._id))) {
+      supervisors = await Supervisor.find()
+        .sort({ supervisorId: 1 })
+        .select("_id supervisorId userId active")
+        .populate({ path: "userId", select: "name" })
+        .lean();
+      await optionalRedis(redis => redis.set("supervisors", JSON.stringify(supervisors), { EX: 60 * 30 }));
+    }
     return res.status(200).json({ success: true, supervisors });
   } catch (error) {
     return res
@@ -833,10 +643,12 @@ const getSupervisor = async (req, res) => {
 const updateSupervisor = async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, email, supervisorId, contactNumber, address, routeName, gender,
+    const { name: rawName, email, supervisorId, contactNumber, address, routeName, gender,
       qualification, fatherGuardianName, dob, maritalStatus, doj, jobType, salary,
       otherDesignation, activitiesCarriedOut, bankAccountDetails,
       remarks, active } = req.body;
+    const name = normalizePersonalName(rawName);
+    if (!name) return res.status(400).json({ success: false, error: "Name is required." });
 
     const dobValidation = validateActualDate(dob, "Date of Birth");
     if (!dobValidation.ok) {
@@ -895,13 +707,13 @@ const updateSupervisor = async (req, res) => {
       });
 
       updateUser = await User.findByIdAndUpdate({ _id: supervisor.userId }, {
-        name: toCamelCase(name),
+        name,
         ...(email ? { email: String(email).trim() } : {}),
         profileImage: blob.downloadUrl,
       })
     } else {
       updateUser = await User.findByIdAndUpdate({ _id: supervisor.userId }, {
-        name: toCamelCase(name),
+        name,
         ...(email ? { email: String(email).trim() } : {}),
       })
     }
@@ -911,8 +723,8 @@ const updateSupervisor = async (req, res) => {
       address: toCamelCase(address),
       routeName: toCamelCase(routeName),
       gender,
-      qualification: toCamelCase(qualification),
-      fatherGuardianName: fatherGuardianName ? toCamelCase(fatherGuardianName) : "",
+      qualification: normalizeProfileText(qualification),
+      fatherGuardianName: fatherGuardianName ? normalizePersonalName(fatherGuardianName) : "",
       dob, maritalStatus, jobType,
       doj, salary, 
       otherDesignation: String(otherDesignation || "").trim(),

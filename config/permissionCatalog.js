@@ -1,4 +1,4 @@
-export const PERMISSION_CATALOG_VERSION = 15;
+export const PERMISSION_CATALOG_VERSION = 16;
 
 export const PERMISSIONS = Object.freeze({
   ROLE_PERMISSIONS_MANAGE: "system.role_permissions.manage",
@@ -198,9 +198,9 @@ const PAYSLIP_SELF_SCOPE_ROLES = Object.freeze([
 ]);
 
 const EXAM_QUESTION_VIEW_SCOPE_ROLES = Object.freeze([
-  "superadmin", "hqadmin", "accountant", "hquser", "admin",
+  "superadmin", "hqadmin", "accountant", "hquser", "supervisor", "admin",
 ]);
-const EXAM_QUESTION_MANAGE_SCOPE_ROLES = Object.freeze(["superadmin", "hqadmin"]);
+const EXAM_QUESTION_MANAGE_SCOPE_ROLES = Object.freeze(["superadmin", "hqadmin", "supervisor"]);
 
 const CERTIFICATE_READ_SCOPE_ROLES = Object.freeze([
   "superadmin", "hqadmin", "accountant", "hquser", "guest",
@@ -663,7 +663,7 @@ export const PERMISSION_CATALOG = Object.freeze([
     key: PERMISSIONS.EXAM_QUESTION_CREATE,
     category: "Exams / Questions",
     label: "Create Question Papers",
-    description: "Create and upload new Question Paper PDFs using the existing HQ Question Paper management scope.",
+    description: "Create and upload new Question Paper PDFs using HQ-global or assigned-Niswan Muavin management scope.",
     requires: [PERMISSIONS.EXAM_QUESTION_VIEW],
     editable: true,
     allowedRoles: EXAM_QUESTION_MANAGE_SCOPE_ROLES,
@@ -681,7 +681,7 @@ export const PERMISSION_CATALOG = Object.freeze([
     key: PERMISSIONS.EXAM_QUESTION_DELETE,
     category: "Exams / Questions",
     label: "Delete Question Papers",
-    description: "Delete only Question Papers allowed by the existing Draft/download-lock rules.",
+    description: "Delete unused Question Papers within the permitted Niswan scope; downloaded papers remain protected.",
     requires: [PERMISSIONS.EXAM_QUESTION_VIEW],
     editable: true,
     allowedRoles: EXAM_QUESTION_MANAGE_SCOPE_ROLES,
@@ -690,7 +690,7 @@ export const PERMISSION_CATALOG = Object.freeze([
     key: PERMISSIONS.EXAM_QUESTION_DOWNLOAD_TRACKING_VIEW,
     category: "Exams / Questions",
     label: "View Question Download Tracking",
-    description: "View per-Niswan Question Paper download tracking within the existing HQ manager scope.",
+    description: "View per-Niswan Question Paper download tracking within HQ or the Muavin's assigned-Niswan scope.",
     requires: [PERMISSIONS.EXAM_QUESTION_VIEW],
     editable: true,
     allowedRoles: EXAM_QUESTION_MANAGE_SCOPE_ROLES,
@@ -1710,6 +1710,7 @@ export const ROLE_PERMISSION_MIGRATIONS = Object.freeze([
   { version: 13, label: "Controlled Student course changes", permissionsByRole: { hquser: [PERMISSIONS.STUDENT_COURSE_CHANGE] } },
   { version: 14, label: "Controlled invoice cancellation", permissionsByRole: { hqadmin: [PERMISSIONS.ACCOUNTS_INVOICE_CANCEL_VIEW, PERMISSIONS.ACCOUNTS_INVOICE_CANCEL] } },
   { version: 15, label: "Forms and Documents", permissionsByRole: Object.fromEntries(ROLE_DEFINITIONS.filter((role) => role.key !== "superadmin").map((role) => [role.key, [PERMISSIONS.FORMS_DOCUMENT_VIEW, PERMISSIONS.FORMS_DOCUMENT_DOWNLOAD, ...(role.key === "hqadmin" ? [PERMISSIONS.FORMS_DOCUMENT_MANAGE] : [])]])) },
+  { version: 16, label: "Assigned-Niswan Muavin Question Papers", permissionsByRole: { supervisor: [PERMISSIONS.EXAM_QUESTION_VIEW, PERMISSIONS.EXAM_QUESTION_CREATE, PERMISSIONS.EXAM_QUESTION_EDIT, PERMISSIONS.EXAM_QUESTION_DELETE, PERMISSIONS.EXAM_QUESTION_DOWNLOAD_TRACKING_VIEW] } },
 ]);
 
 export const getInitialRolePermissionsForBootstrap = (role) => {
@@ -1717,6 +1718,7 @@ export const getInitialRolePermissionsForBootstrap = (role) => {
   const values = [...(INITIAL_ROLE_PERMISSION_SEED[normalizedRole] || []), ...(normalizedRole === "hqadmin" ? [PERMISSIONS.ACCOUNTS_INVOICE_CANCEL_VIEW, PERMISSIONS.ACCOUNTS_INVOICE_CANCEL] : [])];
   values.push(PERMISSIONS.FORMS_DOCUMENT_VIEW, PERMISSIONS.FORMS_DOCUMENT_DOWNLOAD);
   if (normalizedRole === "hqadmin") values.push(PERMISSIONS.FORMS_DOCUMENT_MANAGE);
+  if (normalizedRole === "supervisor") values.push(...[PERMISSIONS.EXAM_QUESTION_VIEW, PERMISSIONS.EXAM_QUESTION_CREATE, PERMISSIONS.EXAM_QUESTION_EDIT, PERMISSIONS.EXAM_QUESTION_DELETE, PERMISSIONS.EXAM_QUESTION_DOWNLOAD_TRACKING_VIEW]);
   return [...new Set(values.filter((key) => PERMISSION_KEY_SET.has(key)))];
 };
 
