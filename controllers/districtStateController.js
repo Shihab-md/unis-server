@@ -1,3 +1,4 @@
+import { optionalRedis } from "../services/activeEnrollment.js";
 import DistrictState from "../models/DistrictState.js";
 import Student from "../models/Student.js";
 import School from "../models/School.js";
@@ -622,29 +623,15 @@ const getDistrictStates = async (req, res) => {
 
 const getDistrictStatesFromCache = async (req, res) => {
   try {
-    const redis = await getRedis();
-
-    let districtStates = [];
-    try {
-      const cached = await redis.get("districtStates");
-      districtStates = cached ? JSON.parse(cached) : [];
-    } catch {
-      districtStates = [];
-    }
-
-    // ✅ Fallback to DB if cache empty (recommended)
-    if (!Array.isArray(districtStates) || districtStates.length === 0) {
+    let districtStates = await optionalRedis(async redis => JSON.parse(await redis.get("districtStates")));
+    if (!Array.isArray(districtStates) || !districtStates.length ||
+        districtStates.some(row => !row?._id || !row.district || !row.state)) {
       districtStates = await DistrictState.find()
         .select("district state active")
         .sort({ state: 1, district: 1 })
         .lean();
 
-      // ✅ refresh cache (best-effort)
-      try {
-        await redis.set("districtStates", JSON.stringify(districtStates), { EX: 60 * 10 }); // 10 min
-      } catch {
-        // ignore cache write errors
-      }
+      await optionalRedis(redis => redis.set("districtStates", JSON.stringify(districtStates), { EX: 60 * 10 }));
     }
 
     return res.status(200).json({ success: true, districtStates });

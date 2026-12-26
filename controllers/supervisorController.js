@@ -1,4 +1,4 @@
-import { schoolEnrollmentStages } from "../services/activeEnrollment.js";
+import { optionalRedis, schoolEnrollmentStages } from "../services/activeEnrollment.js";
 import multer from "multer";
 import { put } from "@vercel/blob";
 import { getBlobReadWriteToken } from "../utils/runtimeEnvironment.js";
@@ -597,9 +597,18 @@ const getBySupFilter = async (req, res) => {
 
 const getSupervisorsFromCache = async (req, res) => {
   try {
-    const redis = await getRedis();
-    const supervisors = JSON.parse(await redis.get('supervisors'));
-    // console.log(supervisors);
+    // The lookup expires independently of the dashboard counts. Use the same
+    // limited fields as loadCache, including inactive supervisors for filtering.
+    let supervisors = await optionalRedis(async redis => JSON.parse(await redis.get("supervisors")));
+    if (!Array.isArray(supervisors) || !supervisors.length ||
+        supervisors.some(row => !row?._id || !row.supervisorId || (row.userId && !row.userId._id))) {
+      supervisors = await Supervisor.find()
+        .sort({ supervisorId: 1 })
+        .select("_id supervisorId userId active")
+        .populate({ path: "userId", select: "name" })
+        .lean();
+      await optionalRedis(redis => redis.set("supervisors", JSON.stringify(supervisors), { EX: 60 * 30 }));
+    }
     return res.status(200).json({ success: true, supervisors });
   } catch (error) {
     return res
