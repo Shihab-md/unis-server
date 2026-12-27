@@ -100,7 +100,7 @@ const loadCache = async () => {
  
             Course.find()
                 .sort({ code: 1 })
-                .select("_id name type fees years code")
+                .select("_id name type fees years code muallama.destination muallamaSource")
                 .lean(),
 
             Template.find()

@@ -193,14 +193,16 @@ const getCourses = async (req, res) => {
 
 const getCoursesFromCache = async (req, res) => {
   try {
-    let courses = await optionalRedis(async redis => JSON.parse(await redis.get("courses")));
+    // Admission must see the committed pathway immediately, even if cache eviction timed out.
+    const admission = req.query?.studentEntry === "1";
+    let courses = admission ? null : await optionalRedis(async redis => JSON.parse(await redis.get("courses")));
     if (!Array.isArray(courses) || !courses.length ||
         !(courses.every(row => row?._id && typeof row.name === "string"))) {
       courses = await Course.find()
         .select("_id name type fees years code promotionOrder muallama.destination muallamaSource subject1Code subject1 subject1MaxMark subject1PassMark subject2Code subject2 subject2MaxMark subject2PassMark subject3Code subject3 subject3MaxMark subject3PassMark subject4Code subject4 subject4MaxMark subject4PassMark subject5Code subject5 subject5MaxMark subject5PassMark subject6Code subject6 subject6MaxMark subject6PassMark subject7Code subject7 subject7MaxMark subject7PassMark subject8Code subject8 subject8MaxMark subject8PassMark subject9Code subject9 subject9MaxMark subject9PassMark subject10Code subject10 subject10MaxMark subject10PassMark")
         .sort({ name: 1 })
         .lean();
-      await optionalRedis(redis => redis.set("courses", JSON.stringify(courses), { EX: 60 * 10 }));
+      if (!admission) await optionalRedis(redis => redis.set("courses", JSON.stringify(courses), { EX: 60 * 10 }));
     }
     return res.status(200).json({ success: true, courses });
   } catch (error) {
