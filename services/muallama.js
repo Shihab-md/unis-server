@@ -80,7 +80,7 @@ export async function validateEntryYear(courseId, year, session=null) {
   const course = await Course.findById(courseId).select("years muallama muallamaSource").session(session).lean();
   if (!governed(course)) return;
   if (!valid(Number(year), course.years)) reject("Study year is outside the configured course duration.",400);
-  if (course.muallamaSource && Number(year) > 1) reject("Use Lateral Entry for advanced Muballiga placement.",400);
+  // Ordinary admission grants no equivalency credit. Only lateralBatch records a transfer.
 }
 
 // One selection, one destination, one transaction. Retry after a successful
