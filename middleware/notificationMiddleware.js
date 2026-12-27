@@ -25,7 +25,7 @@ export const notifyOnSuccess = ({ type, title, message, resourceType, resourceId
 
     const isSuperAdmin = String(req.user?.role || "").toLowerCase() === "superadmin";
 
-    if (success && req.user?._id && isSuperAdmin) {
+    if (success && !(type==="ACCOUNT_BATCH_SUBMITTED" && payload?.replay) && req.user?._id && isSuperAdmin) {
       try {
         const resolvedResourceId = valueOf(resourceId, req, payload) || defaultResourceId(req, payload);
         await createUserNotification({

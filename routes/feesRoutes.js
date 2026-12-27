@@ -1,3 +1,4 @@
+import { uploadPart, readProof } from "../services/paymentProof.js";
 import express from "express";
 import authMiddleware from '../middleware/authMiddlware.js';
 import {
@@ -58,4 +59,9 @@ router.get(
   requireAccountSchoolParamAccess("schoolId", { allowAllForHQ: true }),
   listBatchesSentToHQForSchool
 );
+router.post("/proofs/:schoolId", authMiddleware,
+  requirePermission(PERMISSIONS.ACCOUNTS_PAYMENT_BATCH_SUBMIT),
+  requireAccountsRole, requireAccountSchoolParamAccess("schoolId"),
+  express.text({type:"text/plain",limit:"3600kb"}), uploadPart);
+router.get("/payment-batches/:batchId/proof/:part", authMiddleware, requireAccountsRole, readProof);
 export default router;

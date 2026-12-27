@@ -1,3 +1,6 @@
+import { checkProof, bindProof } from "../services/paymentProof.js";
+import { lockBillingInvoices } from "../services/invoiceAccountService.js";
+import { failBilling, invoicePaymentAllocations } from "../utils/invoiceBillingPolicy.js";
 import mongoose from "mongoose";
 import FeeInvoice from "../models/FeeInvoice.js";
 import PaymentBatch from "../models/PaymentBatch.js";
@@ -82,13 +85,6 @@ export const createPaymentBatch = async (req, res) => {
       mode = "bank",
       referenceNo = "",
 
-      proofUrl = "",
-
-      proofDriveFileId = "",
-      proofDriveViewUrl = "",
-      proofDriveDownloadUrl = "",
-      proofFileName = "",
-
       paidDate,
       remarks = "",
       items,
@@ -112,6 +108,11 @@ export const createPaymentBatch = async (req, res) => {
       });
     }
 
+    const checked = await checkProof(req);
+    if (checked.replay) {
+      return res.status(200).json({success:true, replay:true,
+        batchId:checked.replay._id,batchNo:checked.replay.batchNo});
+    }
     const paidDateObj = paidDate ? new Date(paidDate) : new Date();
     if (Number.isNaN(paidDateObj.getTime())) {
       return res.status(400).json({
@@ -238,10 +239,22 @@ export const createPaymentBatch = async (req, res) => {
     let batchDoc;
 
     await session.withTransaction(async () => {
+      const currentInvoices = await lockBillingInvoices(invoiceIds, session);
+      const currentMap = new Map(currentInvoices.map((invoice) => [String(invoice._id), invoice]));
+      const pending = await PaymentBatchItem.exists({ invoiceId: { $in: invoiceIds }, status: "PENDING_APPROVAL" }).session(session);
+      if (pending) failBilling("BILL_BUSY");
+      for (const item of normalizedItems) {
+        const invoice = currentMap.get(String(item.invoiceId));
+        if (!invoice || String(invoice.schoolId) !== String(schoolId) || String(invoice.studentId) !== String(item.studentId)) failBilling("BILL_REVIEW");
+        if (!["ISSUED", "PARTIAL"].includes(invoice.status) || Number(item.amount) > Number(invoice.balance) || Number(invoice.balance) <= 0) failBilling("BILL_STALE");
+        item.allocations = invoicePaymentAllocations(invoice, item.amount, item.allocations);
+        item.acYear = invoice.acYear;
+      }
       const batchNo = await getNextNumber({
         name: "Batch",
         prefix: "BAT",
         pad: 9,
+        session,
       });
 
       const created = await PaymentBatch.create(
@@ -255,13 +268,11 @@ export const createPaymentBatch = async (req, res) => {
             mode,
             referenceNo: referenceNo.trim(),
 
-            proofUrl: String(proofUrl || "").trim(),
-
-            proofDriveFileId: String(proofDriveFileId || "").trim(),
-            proofDriveViewUrl: String(proofDriveViewUrl || "").trim(),
-            proofDriveDownloadUrl: String(proofDriveDownloadUrl || "").trim(),
-            proofFileName: String(proofFileName || "").trim(),
-
+            proofDriveFileId: checked.proof.fileId,
+            proofDriveViewUrl: checked.proof.viewUrl,
+            proofDriveDownloadUrl: checked.proof.downloadUrl,
+            proofFileName: checked.proof.fileName,
+            proofDigest: checked.digest,
             paidDate: paidDateObj,
             status: "PENDING_APPROVAL",
             createdBy: req.user._id,
@@ -272,6 +283,7 @@ export const createPaymentBatch = async (req, res) => {
       );
 
       batchDoc = created[0];
+      await bindProof(checked,batchDoc._id,session);
 
       const itemDocs = normalizedItems.map((it) => ({
         batchId: batchDoc._id,
@@ -317,6 +329,7 @@ export const schoolFeesDashboard = async (req, res) => {
         $match: {
           schoolId: new mongoose.Types.ObjectId(schoolId),
           acYear: new mongoose.Types.ObjectId(acYear),
+          status: { $ne: "CANCELLED" },
         },
       },
       {

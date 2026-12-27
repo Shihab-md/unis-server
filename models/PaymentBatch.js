@@ -27,6 +27,7 @@ const paymentBatchSchema = new Schema(
     proofDriveFileId: { type: String },
     proofDriveViewUrl: { type: String },
     proofDriveDownloadUrl: { type: String },
+    proofDigest: { type: String },
     proofFileName: { type: String },
 
     createdBy: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },

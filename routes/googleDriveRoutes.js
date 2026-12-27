@@ -1,6 +1,7 @@
 import express from "express";
 import authMiddleware from "../middleware/authMiddlware.js";
-import { requireSuperAdmin } from "../middleware/authorizationMiddleware.js";
+import { legacyUpload } from "../services/paymentProof.js";
+import { requireSuperAdmin, requireAccountsRole } from "../middleware/authorizationMiddleware.js";
 import { auditMutation } from "../middleware/auditMiddleware.js";
 import { requirePermission } from "../middleware/permissionMiddleware.js";
 import { PERMISSIONS } from "../config/permissionCatalog.js";
@@ -10,7 +11,6 @@ import {
   callback,
   status,
   disconnect,
-  uploadProof,
   upload,
 } from "../controllers/googleDriveController.js";
 
@@ -25,8 +25,9 @@ router.post(
   "/upload-proof",
   authMiddleware,
   requirePermission(PERMISSIONS.ACCOUNTS_PAYMENT_BATCH_SUBMIT, "You do not have permission to upload payment-batch proof."),
+  requireAccountsRole,
   upload.single("file"),
-  uploadProof
+  legacyUpload
 );
 
 export default router;
