@@ -1,3 +1,9 @@
+import { courseHistory, labelCertificate } from "../utils/pathwayDocuments.js";
+async function pathwayHistory(course,studentId) {
+  if (!course?.muallama?.destination && !course?.muallamaSource) return {};
+  const rows=await Academic.find({studentId,courseId1:course._id}).populate("acYear","acYear").lean();
+  return courseHistory(course,rows);
+}
 import multer from "multer";
 import crypto from "crypto";
 import Certificate from "../models/Certificate.js";
@@ -1048,13 +1054,16 @@ const addCertificate = async (req, res) => {
 
     const template = await Template.findById({ _id: templateId }).populate({
       path: "courseId",
-      select: "_id code name years",
+      select: "_id code name years muallama muallamaSource",
     });
 
     if (!template) {
       return res.status(404).json({ success: false, error: "Template not found." });
     }
 
+    if (template.templateModule === "MARKSHEET") {
+      return res.status(400).json({success:false,error:"Choose a certificate template."});
+    }
     const certificateFees = Number(template?.certificateFees);
     const safeCertificateFees = Number.isFinite(certificateFees) && certificateFees >= 0 ? certificateFees : 75;
 
@@ -1151,6 +1160,8 @@ const addCertificate = async (req, res) => {
     };
 
     let grade = "";
+    const history=await pathwayHistory(template.courseId,studentId);
+    if (history.unresolved) return res.status(409).json({success:false,error:"Review the completion and academic years first."});
     let courseYears = 0;
 
     if (tempType !== 4) {
@@ -1208,7 +1219,8 @@ const addCertificate = async (req, res) => {
         }
       }
 
-      courseYears = Number(template?.courseId?.years || 0);
+      courseYears = history.yearsCount || Number(template?.courseId?.years || 0);
+      grade=history.grade ?? grade;
       if (!courseYears || courseYears <= 0) {
         return res.status(400).json({
           success: false,
@@ -1283,8 +1295,8 @@ const addCertificate = async (req, res) => {
     let startYear = "";
 
     if (tempType !== 4) {
-      endYear = String(issueDateObj.getFullYear());
-      startYear = String(Number(endYear) - courseYears);
+      endYear = history.endYear || String(issueDateObj.getFullYear());
+      startYear = history.startYear || String(Number(endYear) - courseYears);
     }
 
     const name = student?.userId?.name ? String(student.userId.name).toUpperCase() : "";
@@ -1353,6 +1365,7 @@ const addCertificate = async (req, res) => {
         grade,
       });
 
+      await labelCertificate(outputPdf,page,history.title);
       pdfBytes = Buffer.from(await outputPdf.save());
     }
 
@@ -1620,7 +1633,7 @@ const resolveCertificateRenderContext = async (certificateId) => {
 
   const template = await Template.findById({ _id: certificate.templateId }).populate({
     path: "courseId",
-    select: "_id code name years",
+    select: "_id code name years muallama muallamaSource",
   });
 
   if (!template) {
@@ -1713,7 +1726,10 @@ const resolveCertificateRenderContext = async (certificateId) => {
     }
   }
 
-  const courseYears = Number(template?.courseId?.years || 0);
+  const history=await pathwayHistory(template.courseId,certificate.studentId);
+  if (history.unresolved) throw new Error("Review completion and academic years.");
+  grade=history.grade ?? grade;
+  const courseYears = history.yearsCount || Number(template?.courseId?.years || 0);
   if (!courseYears || courseYears <= 0) {
     throw new Error("Invalid course duration. Please set Course.years properly.");
   }
@@ -1728,8 +1744,9 @@ const resolveCertificateRenderContext = async (certificateId) => {
     grade,
     tempType,
     issueDateText: issueMeta.issueDateText,
-    startYear,
-    endYear: issueMeta.endYear,
+    title:history.title,
+    startYear:history.startYear || startYear,
+    endYear: history.endYear || issueMeta.endYear,
   };
 };
 
@@ -1744,6 +1761,7 @@ const buildCertificatePdfBufferForExistingCertificate = async (certificateId) =>
     issueDateText,
     startYear,
     endYear,
+    title,
   } = await resolveCertificateRenderContext(certificateId);
 
   if (tempType === 4) {
@@ -1807,6 +1825,7 @@ const buildCertificatePdfBufferForExistingCertificate = async (certificateId) =>
     grade,
   });
 
+  await labelCertificate(outputPdf,page,title);
   const pdfBytes = Buffer.from(await outputPdf.save());
 
   return {

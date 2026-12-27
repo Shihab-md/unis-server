@@ -82,6 +82,7 @@ function parseParameters(body) {
 async function quoteFor(studentId, parameters, session = null) {
   const data = await context(studentId, parameters.academicId, session), { student, academic, school, year } = data, i = parameters.slot;
   if (["alumni", "graduated", "completed"].includes(String(student.active || "").toLowerCase()) || String(academic[`status${i}`] || "").toLowerCase() === "completed") failCourse("SC_COMPLETED", 409);
+  if (i === 1 && (academic.progressionExit || academic.lateralEntry)) failCourse("SC_COMPLETED",409);
   const oldCourseId = idText(academic[`courseId${i}`]);
   const oldCourse = oldCourseId ? await Course.findById(oldCourseId).select("code name").session(session).lean() : null;
   let nextCourse = null, institute = null;
@@ -89,6 +90,8 @@ async function quoteFor(studentId, parameters, session = null) {
     [nextCourse, institute] = await Promise.all([Course.findById(parameters.courseId).session(session).lean(), Institute.findById(parameters.instituteId).session(session).lean()]);
     if (!nextCourse || !institute) failCourse("SC_NOT_FOUND", 404);
     if (!SLOT_TYPES[i].includes(nextCourse.type) || institute.type !== (i === 1 ? "Deeniyath Education" : SLOT_TYPES[i][0])) failCourse("SC_WRONG_TYPE");
+    if (nextCourse.muallamaSource && (parameters.year > 1 || oldCourseId === idText(nextCourse.muallamaSource)) &&
+        (oldCourseId !== parameters.courseId || parameters.year !== academic["year"+i])) failCourse("SC_INVALID_YEAR");
     if (!courseYears(nextCourse).includes(parameters.year)) failCourse("SC_INVALID_YEAR");
     if ([1,2,3,4,5].some((slot) => slot !== i && idText(academic[`courseId${slot}`]) === parameters.courseId)) failCourse("SC_DUPLICATE_COURSE");
   }

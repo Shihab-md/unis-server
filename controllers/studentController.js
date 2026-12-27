@@ -1,3 +1,5 @@
+import { adjustInvoiceAccount as postPathwayFee } from "../services/invoiceAccountService.js";
+import { isMA, governed, canEnter, entryOption, lateralBatch, postContinuationFee, promotionYears, validateEntryYear } from "../services/muallama.js";
 import Employee from "../models/Employee.js";
 import { adjustInvoiceAccount } from "../services/invoiceAccountService.js";
 import { assertProfileCoursesUnchanged } from "../utils/studentCoursePolicy.js";
@@ -272,10 +274,12 @@ const getCertificateFeeFromTemplateMaster = async (courseId, session = null, fal
     return safeFallback;
   }
 
-  const template = await Template.findOne({ courseId })
-    .select("certificateFees")
-    .session(session || null)
-    .lean();
+  // A marksheet also has a certificateFees field (usually zero).
+  // Prefer the explicit certificate; older certificate records lack a module.
+  const loadFee = (filter) => Template.findOne({courseId, ...filter})
+    .select("certificateFees").session(session || null).lean();
+  const template = await loadFee({templateModule:"CERTIFICATE"}) ??
+    await loadFee({templateModule:{$in:[null,""]}, marksheetType:{$in:[null,""]}});
 
   if (!template) {
     return safeFallback;
@@ -528,6 +532,10 @@ const addStudent = async (req, res) => {
 
     const academicYearById = await checkAdmissionYear(safeAcYear);
 
+    if (courseId1 && OBJECT_ID_RE.test(String(courseId1))) {
+      try { await validateEntryYear(courseId1, year1); }
+      catch(e) { if (e.status) return res.status(e.status).json({success:false,error:e.message}); throw e; }
+    }
     let finalFees1Val = Number(fees1 ? fees1 : "0") - Number(discount1 ? discount1 : "0");
     let finalFees2Val = Number(fees2 ? fees2 : "0") - Number(discount2 ? discount2 : "0");
     let finalFees3Val = Number(fees3 ? fees3 : "0") - Number(discount3 ? discount3 : "0");
@@ -561,6 +569,11 @@ const addStudent = async (req, res) => {
     await admissionSession.withTransaction(async () => {
     const session = admissionSession;
     await checkAdmissionYear(safeAcYear, session);
+    if (courseId1) await validateEntryYear(courseId1,year1,session);
+    const secondaryIds=[courseId2,courseId3,courseId4,courseId5].map(normalizeObjectIdValue).filter(isObjectId);
+    if (secondaryIds.length && await Course.exists({_id:{$in:secondaryIds},
+      $or:[{"muallama.destination":{$exists:true}},{muallamaSource:{$exists:true}}]}).session(session))
+      throw new Error("Use the primary course slot for Muallama or Muballiga.");
     const newUser = new User({
       name,
       email: rollNumber,
@@ -1049,6 +1062,13 @@ const importStudentsData = async (req, res) => {
         continue;
       }
 
+      if (["Muallama","Muballiga"].includes(courseName)) {
+        try { await validateEntryYear(foundCourseId,yearCount); }
+        catch(e) {
+          if (!e.status) throw e;
+          invalidCount++; finalResultData += `Row : ${row}, ${e.message}${NL}`; row++; continue;
+        }
+      }
       const courseId = foundCourseId;
       const fees = parseNumber(feesVal, 0);
 
@@ -1064,6 +1084,7 @@ const importStudentsData = async (req, res) => {
       try {
         await session.withTransaction(async () => {
           await checkAdmissionYear(AC_YEAR_ID, session);
+          if (["Muallama","Muballiga"].includes(courseName)) await validateEntryYear(foundCourseId,yearCount,session);
           const numbering = await Numbering.findOneAndUpdate(
             { name: "Roll" },
             { $inc: { currentNumber: 1 } },
@@ -2298,6 +2319,19 @@ const updateStudent = async (req, res) => {
         const academicFilter = { studentId: student._id, acYear: academicYearById._id };
         const prevAcademic = await Academic.findOne(academicFilter).session(session).lean();
         assertProfileCoursesUnchanged(prevAcademic, req.body);
+        // Profile forms can be stale. Only the academic workflows may change
+        // the year of a configured placement, including both sides of a transfer.
+        const protectedYear = Boolean(prevAcademic.lateralEntry || prevAcademic.progressionExit ||
+          prevAcademic.muallamaCompletion?.year || (prevAcademic.courseId1 && await Course.exists({
+            _id: prevAcademic.courseId1,
+            $or: [{ "muallama.destination": { $exists: true } }, { muallamaSource: { $exists: true } }],
+          }).session(session)));
+        if (protectedYear && Object.hasOwn(req.body, "year1") &&
+            String(req.body.year1 ?? "").trim() !== String(prevAcademic.year1 ?? "")) {
+          throw Object.assign(new Error("Study year changed. Reload the student profile."), {
+            status: 409, code: "SC_USE_ACTION",
+          });
+        }
 
 
         // helpers
@@ -2379,6 +2413,7 @@ const updateStudent = async (req, res) => {
           }
         }
 
+        if (protectedYear) delete academicUpdate.year1;
         const academicDoc = await Academic.findOneAndUpdate(
           academicFilter,
           { $set: academicUpdate },
@@ -2424,6 +2459,9 @@ const updateStudent = async (req, res) => {
 };
 
 const promoteStudent = async (req, res) => {
+  if (await Course.exists({_id:{$in:[1,2,3,4,5].map(i=>req.body?.["courseId"+i]).filter(x=>OBJECT_ID_RE.test(String(x)))},
+      $or:[{"muallama.destination":{$exists:true}},{muallamaSource:{$exists:true}}]}))
+    return res.status(409).json({success:false,error:"Use Bulk Promote to process a student."});
   const { id } = req.params;
 
   const {
@@ -2758,6 +2796,7 @@ const notifySchoolAdminsForStudentAction = async ({
 };
 
 const getBulkPromoteNotificationMeta = (policy = "") => {
+  if (policy === "LATERAL_ENTRY") return {type:"student.promoted",title:"Lateral Entry",actionText:"entered by equivalency"};
   const normalizedPolicy = String(policy || "").trim().toUpperCase();
 
   if (normalizedPolicy === "COMPLETE") {
@@ -3028,19 +3067,9 @@ export const listPromoteCandidates = async (req, res) => {
       return res.status(400).json({ success: false, error: "Invalid params" });
     }
 
-    const currentYear = await AcademicYear.findOne({ active: "Active" })
-      .select("_id acYear active")
-      .lean();
-
-    if (!currentYear?._id) {
-      return res.status(400).json({
-        success: false,
-        error: "Current Academic Year (Active) not configured",
-      });
-    }
-
+    const currentYear = await promotionYears(targetAcYear);
     const course = await Course.findById(courseId)
-      .select("_id code name years type promotionOrder")
+      .select("_id code name years type promotionOrder muallama muallamaSource")
       .lean();
 
     if (!course?._id) {
@@ -3050,6 +3079,8 @@ export const listPromoteCandidates = async (req, res) => {
       });
     }
 
+    const lateralTarget = isMA(course) && await canEnter(req)
+      ? await Course.findById(course.muallama.destination).select("name fees years muallamaSource").lean() : null;
     const currentAcYearId = currentYear._id;
     const totalCourseYears = Number(course.years || 0);
     const isSchoolEducation = String(course.type || "") === "School Education";
@@ -3121,14 +3152,18 @@ export const listPromoteCandidates = async (req, res) => {
       ],
     })
       .select(
-        "_id studentId acYear " +
+        "_id studentId acYear progressionExit instituteId1 " +
         "courseId1 courseId2 courseId3 courseId4 courseId5 " +
         "year1 year2 year3 year4 year5 " +
         "status1 status2 status3 status4 status5"
       )
       .lean();
 
-    const byStudent = new Map(academics.map((a) => [String(a.studentId), a]));
+    const byStudent = new Map();
+    for (const row of academics) {
+      const key = String(row.studentId);
+      byStudent.set(key, governed(course) && byStudent.has(key) ? null : row);
+    }
 
     // For School Education, target may already contain either same course or next course
     const targetCourseIds =
@@ -3136,11 +3171,13 @@ export const listPromoteCandidates = async (req, res) => {
         ? [course._id, nextSchoolCourse._id]
         : [course._id];
 
+    if (isMA(course)) targetCourseIds.push(course.muallama.destination);
     const alreadyTarget = await Academic.find({
       studentId: { $in: studentIds },
       acYear: targetAcYear,
       $or: [
-        { courseId1: { $in: targetCourseIds } },
+        // A different primary placement blocks both normal and lateral moves.
+        governed(course) ? { courseId1: { $ne: null } } : { courseId1: { $in: targetCourseIds } },
         { courseId2: { $in: targetCourseIds } },
         { courseId3: { $in: targetCourseIds } },
         { courseId4: { $in: targetCourseIds } },
@@ -3175,9 +3212,12 @@ export const listPromoteCandidates = async (req, res) => {
       if (!slot) continue;
 
       const fromStatus = String(a[`status${slot}`] || "");
-      if (fromStatus === "Completed") continue;
+      if (fromStatus === "Completed" || (slot === 1 && a.progressionExit)) continue;
 
       const rawFromYear = Number(a[`year${slot}`] || 0);
+      if (governed(course) && (slot !== 1 || !Number.isInteger(rawFromYear) ||
+          rawFromYear < 1 || rawFromYear > totalCourseYears ||
+          !["Admission","Promoted","Not Promoted","Not-Promoted","Lateral Entry"].includes(fromStatus))) continue;
 
       let fromYear;
       let isFinalYear;
@@ -3220,13 +3260,18 @@ export const listPromoteCandidates = async (req, res) => {
 
       const canPromote = !isFinalYear && !hasPendingFees;
       const canNotPromote = !hasPendingFees;
-      const canComplete = isFinalYear && !hasPendingFees;
+      const milestone = isMA(course) && slot===1 && [3,6].includes(fromYear);
+      const canComplete = (milestone || isFinalYear) && !hasPendingFees;
 
       out.push({
         studentId: s._id,
         rollNumber: s.rollNumber,
         name: s.userId?.name || "-",
         feesPaid: Number(s.feesPaid || 0),
+        milestone, pathway:governed(course),
+        lateral: slot === 1 && a.instituteId1 && !hasPendingFees &&
+          ["Admission","Promoted","Not Promoted","Not-Promoted"].includes(fromStatus)
+          ? entryOption(course,lateralTarget,fromYear) : null,
         fromAcYearId: a.acYear,
         fromSlot: slot,
         fromYear,
@@ -5521,7 +5566,7 @@ const updateStudentAlumniStatusFromAcademic = async ({
 
   const academics = await Academic.find({ studentId })
     .select(`
-      courseId1 status1
+      acYear lateralEntry courseId1 status1
       courseId2 status2
       courseId3 status3
       courseId4 status4
@@ -5557,6 +5602,14 @@ const updateStudentAlumniStatusFromAcademic = async ({
 
   const courseMap = new Map(courses.map((c) => [String(c._id), c]));
 
+  // Only verified exits close the previous path. Unrelated courses are independent.
+  const exits = new Set(academics.filter(a=>a.lateralEntry && String(a.courseId1)===String(a.lateralEntry.targetCourseId))
+    .map(a=>String(a.lateralEntry.sourceCourseId)));
+  if (exits.size) {
+    const years = await AcademicYear.find().select("acYear").session(session).lean();
+    const order = new Map(years.map(y=>[String(y._id),academicYearStart(y.acYear)]));
+    academics.sort((a,b)=>(order.get(String(b.acYear))||0)-(order.get(String(a.acYear))||0));
+  }
   // latest status per learning path
   const latestProgressByGroup = new Map();
 
@@ -5565,6 +5618,7 @@ const updateStudentAlumniStatusFromAcademic = async ({
       const courseId = doc[`courseId${i}`];
       if (!courseId) continue;
 
+      if (exits.has(String(courseId))) continue;
       const course = courseMap.get(String(courseId));
       const groupKey =
         getStudentProgressGroupKey(course) || `COURSE_${String(courseId)}`;
@@ -5636,7 +5690,7 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
       });
     }
 
-    if (!["PROMOTE", "NOT_PROMOTE", "COMPLETE"].includes(normalizedPolicy)) {
+    if (!["PROMOTE", "NOT_PROMOTE", "COMPLETE", "LATERAL_ENTRY"].includes(normalizedPolicy)) {
       return res.status(400).json({
         success: false,
         error: "Invalid policy",
@@ -5645,6 +5699,13 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
 
     const uniqueIds = [...new Set(studentIds.map((id) => normalizeObjectIdValue(id)))].filter(isObjectId);
 
+    if (normalizedPolicy === "LATERAL_ENTRY") {
+      const done = await lateralBatch(req,uniqueIds);
+      const adminNotification = await notifySchoolAdminsForBulkPromote({schoolId:safeSchoolId,policy:normalizedPolicy,
+        courseName:"Muallama",targetCourseName:done.name,count:done.count,skipped:0,errorCount:0,actorUserId:req.user._id});
+      return res.status(200).json({success:true,summary:{requested:done.count,promoted:done.count,
+        lateralEntry:done.count,skipped:0,alumniUpdated:0,skippedDetails:[],errors:[],adminNotification}});
+    }
     if (normalizedPolicy === "PROMOTE" || normalizedPolicy === "COMPLETE") {
       const missingGradeStudentIds = uniqueIds.filter(
         (sid) => !String(gradesByStudentId?.[sid] || "").trim()
@@ -5664,7 +5725,7 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
       return out;
     };
 
-    const chunks = chunk(uniqueIds, Math.max(1, Number(chunkSize || 10)));
+    const chunks = chunk(uniqueIds, Math.min(50, Math.max(1, Math.floor(Number(chunkSize) || 10))));
 
     const summary = {
       requested: uniqueIds.length,
@@ -5676,7 +5737,7 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
     };
 
     // ---------------- Active Academic Year ----------------
-    const { active: activeYear } = await resolveAcademicYearSelection();
+    const activeYear = await promotionYears(safeTargetAcYear);
     if (!activeYear?._id) {
       return res.status(400).json({
         success: false,
@@ -5690,7 +5751,7 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
     console.log("Certificate Finance AC Year : " + certificateFinanceAcYear);
 
     const sourceCourse = await Course.findById(safeCourseId)
-      .select("_id name type years fees code promotionOrder")
+      .select("_id name type years fees code promotionOrder muallama muallamaSource")
       .lean();
 
     if (!sourceCourse?._id) {
@@ -5748,6 +5809,13 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
 
       try {
         await session.withTransaction(async () => {
+          Object.assign(chunkSummary,{promoted:0,skipped:0,alumniUpdated:0,skippedDetails:[],errors:[]});
+          await invalidateStrength(session);
+          const confirmedYear = await promotionYears(safeTargetAcYear,session);
+          if (String(confirmedYear._id)!==String(activeYear._id)) throw new Error("Academic year changed. Reload.");
+          const fresh = await Course.findById(safeCourseId).select("years type fees promotionOrder muallama muallamaSource").session(session).lean();
+          if (!fresh || governed(fresh)!==governed(sourceCourse) || ["years","type","fees","promotionOrder"].some(k=>fresh[k]!==sourceCourse[k]))
+            throw new Error("Course changed. Reload.");
           const students = await Student.find({ _id: { $in: idsChunk }, schoolId: safeSchoolId })
             .select("_id userId schoolId feesPaid active")
             .session(session)
@@ -5783,7 +5851,7 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
               continue;
             }
 
-            if (requireFeesPaid && Number(st.feesPaid || 0) !== 1) {
+            if ((requireFeesPaid || governed(sourceCourse)) && Number(st.feesPaid || 0) !== 1) {
               markSkipped(sid, "Fees paid flag is not completed");
               continue;
             }
@@ -5799,26 +5867,12 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
             const studentGrade = String(gradesByStudentId?.[String(sid)] || "").trim();
 
             // ---------------- Source academic ----------------
-            const sourceAcadQuery = {
-              studentId: sid,
-              $or: [
-                { courseId1: safeCourseId },
-                { courseId2: safeCourseId },
-                { courseId3: safeCourseId },
-                { courseId4: safeCourseId },
-                { courseId5: safeCourseId },
-              ],
-            };
-
-            // For PROMOTE / NOT_PROMOTE, do not use target year as source
-            if (normalizedPolicy !== "COMPLETE") {
-              sourceAcadQuery.acYear = { $ne: safeTargetAcYear };
+            const sourceRows = await Academic.find({studentId:sid,acYear:activeYear._id}).limit(2).session(session);
+            const sourceAcad = sourceRows[0];
+            if (sourceRows.length>1 || (sourceAcad && [1,2,3,4,5].filter(i =>
+                String(sourceAcad["courseId"+i])===safeCourseId).length>1)) {
+              markSkipped(sid, "Duplicate source records. Review first."); continue;
             }
-
-            const sourceAcad = await Academic.findOne(sourceAcadQuery)
-              .sort({ updatedAt: -1, createdAt: -1 })
-              .session(session);
-
             if (!sourceAcad) {
               markSkipped(sid, "Source academic record not found for selected course");
               continue;
@@ -5836,8 +5890,24 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
               continue;
             }
 
+            if (srcSlot===1 && sourceAcad.progressionExit) { markSkipped(sid,"Already moved by lateral entry"); continue; }
             const rawSrcYear = Number(sourceAcad[`year${srcSlot}`] || 0);
 
+            if (governed(sourceCourse) && (await FeeInvoice.exists({
+              studentId:sid,courseId:sourceCourse._id, status:{$ne:"CANCELLED"},
+              acYear:normalizedPolicy==="COMPLETE"?activeYear._id:safeTargetAcYear,
+              source:normalizedPolicy==="COMPLETE"?"CERTIFICATE":{$ne:"CERTIFICATE"}
+            }).session(session))) { markSkipped(sid,"A related invoice already exists. Review first."); continue; }
+            if (governed(sourceCourse) && (srcSlot !== 1 || !Number.isInteger(rawSrcYear) ||
+                rawSrcYear < 1 || rawSrcYear > sourceCourse.years ||
+                !["Admission","Promoted","Not Promoted","Not-Promoted","Lateral Entry"].includes(srcStatus))) {
+              markSkipped(sid,"Invalid study year or course status"); continue;
+            }
+            const targets = await Academic.find({studentId:sid,acYear:safeTargetAcYear}).limit(2).session(session);
+            if (targets.length>1 || (targets[0] && ((nextSchoolCourse && findCourseSlotIndex(targets[0],nextSchoolCourse._id)) ||
+                findCourseSlotIndex(targets[0],sourceCourse._id) || (governed(sourceCourse) && targets[0].courseId1)))) {
+              markSkipped(sid,"Next-year decision already exists or conflicts"); continue;
+            }
             const effectiveSrcYear = isSchoolEducation
               ? Number(sourcePromotionOrder || 0)
               : rawSrcYear > 0
@@ -5882,7 +5952,15 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
               continue;
             }
 
-            if (normalizedPolicy === "COMPLETE" && !isFinalYear) {
+            const milestone = isMA(sourceCourse) && [3,6].includes(rawSrcYear);
+            if (governed(sourceCourse) && normalizedPolicy!=="NOT_PROMOTE" &&
+                !["A+","A","B+","B","C"].includes(studentGrade)) {
+              markSkipped(sid,"Choose a passing grade"); continue;
+            }
+            if (normalizedPolicy === "COMPLETE" && milestone && req.body.milestoneYear !== rawSrcYear) {
+              markSkipped(sid,"Confirm the milestone exit year"); continue;
+            }
+            if (normalizedPolicy === "COMPLETE" && !isFinalYear && !milestone) {
               chunkSummary.errors.push({
                 studentId: sid,
                 reason: "Only final year student can be completed",
@@ -5897,6 +5975,11 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
               sourceAcad[`status${srcSlot}`] = "Completed";
               sourceAcad[`grade${srcSlot}`] = studentGrade;
 
+              if (governed(sourceCourse)) sourceAcad.pathwayPriorStatus=srcStatus;
+              if (isMA(sourceCourse)) sourceAcad.muallamaCompletion={
+                year:rawSrcYear, credit:rawSrcYear/3, by:req.user._id, at:new Date()
+              };
+              sourceAcad.updatedAt = new Date();
               await sourceAcad.save({ session });
 
               const alumniUpdated = await updateStudentAlumniStatusFromAcademic({
@@ -5918,7 +6001,7 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
               );
 
               if (normalizedCertificateFee > 0) {
-                await upsertFeesDueAccount({
+                if (!governed(sourceCourse)) await upsertFeesDueAccount({
                   userId: st.userId,
                   schoolId: st.schoolId,
                   acYear: certificateFinanceAcYear,
@@ -5941,7 +6024,7 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
                   .lean();
 
                 if (!existingCertInvoice) {
-                  await createFeesInvoiceSafe({
+                  const posted = await createFeesInvoiceSafe({
                     schoolId: st.schoolId,
                     studentId: sid,
                     userId: st.userId,
@@ -5954,6 +6037,10 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
                     createdBy: req.user?._id || st.userId,
                     session,
                   });
+                  if (governed(sourceCourse)) {
+                    if (!posted || Number(posted.total)!==normalizedCertificateFee) throw new Error("Invoice mismatch. Review fee settings.");
+                    await postPathwayFee({invoice:posted,feesDelta:Math.round(posted.total*100),session});
+                  }
                 }
               }
 
@@ -5964,9 +6051,9 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
             // ============================================================
             // PROMOTE / NOT_PROMOTE -> create/update target academic
             // ============================================================
-            const targetFilter = { studentId: sid, acYear: safeTargetAcYear };
 
-            let targetDoc = await Academic.findOne(targetFilter).session(session);
+
+            let targetDoc = targets[0];
             if (!targetDoc) {
               targetDoc = new Academic({
                 studentId: sid,
@@ -5974,9 +6061,7 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
               });
             }
 
-            // If the target academic already has this target course, update that slot.
-            // Do not skip. This happens when the next academic-year record was pre-created
-            // or a previous partial attempt already inserted the same course.
+            // Only a free slot may be filled. Preserve unrelated courses.
             const existingTargetSlot = findCourseSlotIndex(targetDoc, targetCourse._id);
 
             let destSlot = existingTargetSlot || srcSlot;
@@ -6055,13 +6140,14 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
               targetDoc[`status${destSlot}`] = "Not Promoted";
             }
 
+            targetDoc.updatedAt = new Date();
             await targetDoc.save({ session });
 
             const courseNamesText = await getAcademicCourseNamesText(targetDoc, session);
             const totalFees = computeTotalFeesFromAcademic(targetDoc);
 
             if (totalFees > 0) {
-              await upsertFeesDueAccount({
+              if (!governed(sourceCourse)) await upsertFeesDueAccount({
                 userId: st.userId,
                 schoolId: st.schoolId,
                 acYear: safeTargetAcYear,
@@ -6088,7 +6174,7 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
               const slotFees = Number(targetDoc[`finalFees${destSlot}`] || 0);
 
               if (Number.isFinite(slotFees) && slotFees > 0) {
-                await createFeesInvoiceSafe({
+                const posted = await createFeesInvoiceSafe({
                   schoolId: st.schoolId,
                   studentId: sid,
                   userId: st.userId,
@@ -6101,6 +6187,9 @@ export const promoteStudentsBulkByCourse = async (req, res) => {
                   createdBy: req.user?._id || st.userId,
                   session,
                 });
+                if (governed(sourceCourse)) {
+                  await postContinuationFee(posted, nextFees, carriedDiscount, slotFees, session);
+                }
               }
             }
 

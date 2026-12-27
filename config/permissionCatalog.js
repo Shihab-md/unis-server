@@ -1,4 +1,4 @@
-export const PERMISSION_CATALOG_VERSION = 16;
+export const PERMISSION_CATALOG_VERSION = 17;
 
 export const PERMISSIONS = Object.freeze({
   ROLE_PERMISSIONS_MANAGE: "system.role_permissions.manage",
@@ -25,6 +25,7 @@ export const PERMISSIONS = Object.freeze({
   STUDENT_EDIT: "student.edit",
   STUDENT_COURSE_CHANGE: "student.course.change",
   STUDENT_DELETE: "student.delete",
+  STUDENT_LATERAL_ENTRY: "student.lateralEntry",
   STUDENT_PROMOTE: "student.promote",
   STUDENT_IMPORT: "student.import",
   STUDENT_CLEANUP: "student.cleanup",
@@ -431,6 +432,13 @@ export const PERMISSION_CATALOG = Object.freeze([
     requires: [PERMISSIONS.STUDENT_VIEW],
     editable: true,
     allowedRoles: STUDENT_MANAGE_SCOPE_ROLES,
+  },
+  {
+    key: PERMISSIONS.STUDENT_LATERAL_ENTRY,
+    category: "Students", label: "Lateral Entry",
+    description: "Move eligible Muallama students into Muballiga in the next academic year.",
+    requires: [PERMISSIONS.STUDENT_VIEW, PERMISSIONS.STUDENT_PROMOTE],
+    editable: true, allowedRoles: STUDENT_HQ_BULK_SCOPE_ROLES,
   },
   {
     key: PERMISSIONS.STUDENT_IMPORT,
@@ -1711,13 +1719,14 @@ export const ROLE_PERMISSION_MIGRATIONS = Object.freeze([
   { version: 14, label: "Controlled invoice cancellation", permissionsByRole: { hqadmin: [PERMISSIONS.ACCOUNTS_INVOICE_CANCEL_VIEW, PERMISSIONS.ACCOUNTS_INVOICE_CANCEL] } },
   { version: 15, label: "Forms and Documents", permissionsByRole: Object.fromEntries(ROLE_DEFINITIONS.filter((role) => role.key !== "superadmin").map((role) => [role.key, [PERMISSIONS.FORMS_DOCUMENT_VIEW, PERMISSIONS.FORMS_DOCUMENT_DOWNLOAD, ...(role.key === "hqadmin" ? [PERMISSIONS.FORMS_DOCUMENT_MANAGE] : [])]])) },
   { version: 16, label: "Assigned-Niswan Muavin Question Papers", permissionsByRole: { supervisor: [PERMISSIONS.EXAM_QUESTION_VIEW, PERMISSIONS.EXAM_QUESTION_CREATE, PERMISSIONS.EXAM_QUESTION_EDIT, PERMISSIONS.EXAM_QUESTION_DELETE, PERMISSIONS.EXAM_QUESTION_DOWNLOAD_TRACKING_VIEW] } },
+  { version: 17, label: "Muallama lateral entry", permissionsByRole: { hqadmin: [PERMISSIONS.STUDENT_LATERAL_ENTRY] } },
 ]);
 
 export const getInitialRolePermissionsForBootstrap = (role) => {
   const normalizedRole = String(role || "").trim().toLowerCase();
   const values = [...(INITIAL_ROLE_PERMISSION_SEED[normalizedRole] || []), ...(normalizedRole === "hqadmin" ? [PERMISSIONS.ACCOUNTS_INVOICE_CANCEL_VIEW, PERMISSIONS.ACCOUNTS_INVOICE_CANCEL] : [])];
   values.push(PERMISSIONS.FORMS_DOCUMENT_VIEW, PERMISSIONS.FORMS_DOCUMENT_DOWNLOAD);
-  if (normalizedRole === "hqadmin") values.push(PERMISSIONS.FORMS_DOCUMENT_MANAGE);
+  if (normalizedRole === "hqadmin") values.push(PERMISSIONS.FORMS_DOCUMENT_MANAGE, PERMISSIONS.STUDENT_LATERAL_ENTRY);
   if (normalizedRole === "supervisor") values.push(...[PERMISSIONS.EXAM_QUESTION_VIEW, PERMISSIONS.EXAM_QUESTION_CREATE, PERMISSIONS.EXAM_QUESTION_EDIT, PERMISSIONS.EXAM_QUESTION_DELETE, PERMISSIONS.EXAM_QUESTION_DOWNLOAD_TRACKING_VIEW]);
   return [...new Set(values.filter((key) => PERMISSION_KEY_SET.has(key)))];
 };

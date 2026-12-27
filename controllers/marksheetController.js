@@ -1,3 +1,4 @@
+import { courseHistory, pageGroups } from "../utils/pathwayDocuments.js";
 import mongoose from "mongoose";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import Academic from "../models/Academic.js";
@@ -1152,7 +1153,8 @@ export const getConsolidatedMarksheet = async (req, res) => {
       return res.status(400).json({ success: false, error: "Consolidated marksheet can be generated only for completed students." });
     }
 
-    const yearsCount = Number(course.years || 3) > 0 ? Number(course.years || 3) : 3;
+    const {yearsCount,credit,unresolved}=courseHistory(course,academics);
+  if (unresolved) throw new Error("Review completion and academic years.");
     const requiredYears = Array.from({ length: yearsCount }, (_, idx) => idx + 1);
 
     const records = await MarksheetStudent.find({
@@ -1174,7 +1176,7 @@ export const getConsolidatedMarksheet = async (req, res) => {
     );
     const consolidatedRows = requiredYears.map((year) => ({
       year,
-      exams: EXAM_TYPES.map((examType) => ({
+      exams: year<=credit ? [{examType:"Equivalent",equivalence:"Muallama years 1-"+year*3,record:null}] : EXAM_TYPES.map((examType) => ({
         examType,
         record: recordMap.get(`${year}__${examType}`) || null,
       })),
@@ -1185,7 +1187,7 @@ export const getConsolidatedMarksheet = async (req, res) => {
       student,
       course,
       years: consolidatedRows,
-      missingCount: consolidatedRows.reduce((count, y) => count + y.exams.filter((exam) => !exam.record).length, 0),
+      missingCount: consolidatedRows.reduce((count, y) => count + y.exams.filter((exam) => !exam.record && !exam.equivalence).length, 0),
     });
   } catch (error) {
     console.log("[marksheet] getConsolidatedMarksheet", error);
@@ -1361,9 +1363,9 @@ const drawConsolidatedMarksheet = ({ page, fonts, data }) => {
   years.forEach((yearBlock) => {
     (yearBlock.exams || []).forEach((examBlock) => {
       const record = examBlock.record;
-      const papers = record?.papers?.length ? record.papers : [{ subjectCode: "-", titleOfPaper: "Not Entered", obtainedMarks: "", maxMarks: "", result: "" }];
+      const papers = record?.papers?.length ? record.papers : [{ subjectCode: "-", titleOfPaper: examBlock.equivalence || "Not Entered", obtainedMarks: "", maxMarks: "", result: "" }];
       papers.forEach((paper, paperIndex) => {
-        if (y > 760) return;
+
         if (paperIndex === 0) {
           drawPdfText({ page, text: getYearLabel(yearBlock.year), x: 35, yFromTop: y, size: 6.2, font: fonts.bold });
           drawPdfText({ page, text: examBlock.examType, x: 78, yFromTop: y, size: 6.2, font: fonts.bold });
@@ -1402,7 +1404,8 @@ const getConsolidatedData = async ({ studentId, courseId }) => {
     throw new Error("Consolidated marksheet can be generated only for completed students.");
   }
 
-  const yearsCount = Number(course.years || 3) > 0 ? Number(course.years || 3) : 3;
+  const {yearsCount,credit,unresolved}=courseHistory(course,academics);
+  if (unresolved) throw new Error("Review completion and academic years.");
   const requiredYears = Array.from({ length: yearsCount }, (_, idx) => idx + 1);
 
   const records = await MarksheetStudent.find({
@@ -1424,7 +1427,7 @@ const getConsolidatedData = async ({ studentId, courseId }) => {
   );
   const consolidatedRows = requiredYears.map((year) => ({
     year,
-    exams: EXAM_TYPES.map((examType) => ({
+    exams: year<=credit ? [{examType:"Equivalent",equivalence:"Muallama years 1-"+year*3,record:null}] : EXAM_TYPES.map((examType) => ({
       examType,
       record: recordMap.get(`${year}__${examType}`) || null,
     })),
@@ -1435,7 +1438,7 @@ const getConsolidatedData = async ({ studentId, courseId }) => {
     student,
     course,
     years: consolidatedRows,
-    missingCount: consolidatedRows.reduce((count, y) => count + y.exams.filter((exam) => !exam.record).length, 0),
+    missingCount: consolidatedRows.reduce((count, y) => count + y.exams.filter((exam) => !exam.record && !exam.equivalence).length, 0),
   };
 };
 
@@ -1469,9 +1472,11 @@ export const printConsolidatedMarksheet = async (req, res) => {
       bold: await outputPdf.embedFont(StandardFonts.HelveticaBold),
     };
 
-    const [basePage] = await outputPdf.copyPages(templatePdf, [0]);
-    outputPdf.addPage(basePage);
-    drawConsolidatedMarksheet({ page: basePage, fonts, data });
+    for (const years of pageGroups(data.years,templatePdf.getPage(0).getHeight())) {
+      const [page] = await outputPdf.copyPages(templatePdf, [0]);
+      outputPdf.addPage(page);
+      drawConsolidatedMarksheet({page,fonts,data:{...data,years}});
+    }
 
     const pdfBytes = Buffer.from(await outputPdf.save());
     const fileName = `${getFileSafeText(data.course?.code || data.course?.name)}_${getFileSafeText(data.student?.rollNumber)}_CONSOLIDATED.pdf`;

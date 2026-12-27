@@ -1,3 +1,4 @@
+import { governed } from "../services/muallama.js";
 import { optionalRedis } from "../services/activeEnrollment.js";
 import Course from "../models/Course.js";
 import getRedis from "../db/redis.js"
@@ -124,7 +125,7 @@ const addCourse = async (req, res) => {
 
     const totalCoursesList = await Course.find()
       .sort({ code: 1 })
-      .select("_id name type fees years code promotionOrder subject1Code subject1 subject1MaxMark subject1PassMark subject2Code subject2 subject2MaxMark subject2PassMark subject3Code subject3 subject3MaxMark subject3PassMark subject4Code subject4 subject4MaxMark subject4PassMark subject5Code subject5 subject5MaxMark subject5PassMark subject6Code subject6 subject6MaxMark subject6PassMark subject7Code subject7 subject7MaxMark subject7PassMark subject8Code subject8 subject8MaxMark subject8PassMark subject9Code subject9 subject9MaxMark subject9PassMark subject10Code subject10 subject10MaxMark subject10PassMark")
+      .select("_id name type fees years code promotionOrder muallama.destination muallamaSource subject1Code subject1 subject1MaxMark subject1PassMark subject2Code subject2 subject2MaxMark subject2PassMark subject3Code subject3 subject3MaxMark subject3PassMark subject4Code subject4 subject4MaxMark subject4PassMark subject5Code subject5 subject5MaxMark subject5PassMark subject6Code subject6 subject6MaxMark subject6PassMark subject7Code subject7 subject7MaxMark subject7PassMark subject8Code subject8 subject8MaxMark subject8PassMark subject9Code subject9 subject9MaxMark subject9PassMark subject10Code subject10 subject10MaxMark subject10PassMark")
       .lean();
     redis.set("courses", JSON.stringify(totalCoursesList), { EX: 60 * 30 });
 
@@ -196,7 +197,7 @@ const getCoursesFromCache = async (req, res) => {
     if (!Array.isArray(courses) || !courses.length ||
         !(courses.every(row => row?._id && typeof row.name === "string"))) {
       courses = await Course.find()
-        .select("_id name type fees years code promotionOrder subject1Code subject1 subject1MaxMark subject1PassMark subject2Code subject2 subject2MaxMark subject2PassMark subject3Code subject3 subject3MaxMark subject3PassMark subject4Code subject4 subject4MaxMark subject4PassMark subject5Code subject5 subject5MaxMark subject5PassMark subject6Code subject6 subject6MaxMark subject6PassMark subject7Code subject7 subject7MaxMark subject7PassMark subject8Code subject8 subject8MaxMark subject8PassMark subject9Code subject9 subject9MaxMark subject9PassMark subject10Code subject10 subject10MaxMark subject10PassMark")
+        .select("_id name type fees years code promotionOrder muallama.destination muallamaSource subject1Code subject1 subject1MaxMark subject1PassMark subject2Code subject2 subject2MaxMark subject2PassMark subject3Code subject3 subject3MaxMark subject3PassMark subject4Code subject4 subject4MaxMark subject4PassMark subject5Code subject5 subject5MaxMark subject5PassMark subject6Code subject6 subject6MaxMark subject6PassMark subject7Code subject7 subject7MaxMark subject7PassMark subject8Code subject8 subject8MaxMark subject8PassMark subject9Code subject9 subject9MaxMark subject9PassMark subject10Code subject10 subject10MaxMark subject10PassMark")
         .sort({ name: 1 })
         .lean();
       await optionalRedis(redis => redis.set("courses", JSON.stringify(courses), { EX: 60 * 10 }));
@@ -281,7 +282,11 @@ const updateCourse = async (req, res) => {
         .json({ success: false, error: "Course not found." });
     }
 
-    const updateCourse = await Course.findByIdAndUpdate({ _id: id }, {
+    const current = course;
+    if (current && (governed(current) || current.name?.trim().toLowerCase() === "muallama") &&
+        (Number(years) !== current.years || (governed(current) && (type !== current.type || name !== current.name))))
+      return res.status(409).json({ success:false, error:"Use the pathway settings. Course identity and duration are protected." });
+    const updateCourse = await Course.findByIdAndUpdate({ _id: id, years: current?.years }, {
       name: toCamelCase(name),
       type,
       remarks: toCamelCase(remarks),
@@ -336,6 +341,7 @@ const updateCourse = async (req, res) => {
         .json({ success: false, error: "Course update failed." });
     }
 
+    await optionalRedis(redis=>redis.del("courses"));
     return res.status(200).json({ success: true, message: "Course details updated Successfully." })
 
   } catch (error) {
@@ -349,7 +355,9 @@ const deleteCourse = async (req, res) => {
   try {
     const { id } = req.params;
     const deleteCourse = await Course.findById({ _id: id })
-    await deleteCourse.deleteOne();
+    if (governed(deleteCourse)) return res.status(409).json({success:false,error:"Course is used in a progression pathway."});
+    const removed = await Course.deleteOne({_id:id,"muallama.destination":{$exists:false},muallamaSource:{$exists:false}});
+    if (!removed.deletedCount) return res.status(409).json({success:false,error:"Course changed. Reload."});
 
     const redis = await getRedis();
     await redis.set('totalCourses', await Course.countDocuments());

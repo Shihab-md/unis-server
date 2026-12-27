@@ -3,7 +3,7 @@ const statusKey = (value) => String(value || "").trim().toLowerCase().replace(/[
 export function studentListStatus(value, active) {
   const key = statusKey(value);
   if (key === "completed") return String(active || "").toLowerCase() === "alumni" ? "Completed / Alumni" : "Completed";
-  return { admission: "Admission", promoted: "Promoted", notpromoted: "Not-Promoted" }[key] || "Needs Review";
+  return { admission: "Admission", lateralentry: "Lateral Entry", promoted: "Promoted", notpromoted: "Not-Promoted" }[key] || "Needs Review";
 }
 export function studentListCourses(academics, active) {
   const rows = [...academics].sort((a, b) => id(a._id).localeCompare(id(b._id))), grouped = new Map();

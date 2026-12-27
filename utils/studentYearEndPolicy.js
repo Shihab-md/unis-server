@@ -2,8 +2,8 @@ import { schoolCourseProgression, schoolCourseInstitutes, schoolCourseFamily, sa
 // Reporting only: never changes Academic, Student, fees or promotion decisions.
 export const textId = (value) => String(value?._id ?? value ?? "");
 export const normalizeYearEndDecision = (value) => String(value || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
-export const DECISIONS = Object.freeze({ PROMOTED: "PROMOTED", NOT_PROMOTED: "NOT_PROMOTED", COMPLETED: "COMPLETED", PENDING: "PENDING", NEEDS_REVIEW: "NEEDS_REVIEW" });
-const finished = new Set([DECISIONS.PROMOTED, DECISIONS.NOT_PROMOTED, DECISIONS.COMPLETED]);
+export const DECISIONS = Object.freeze({ LATERAL_ENTRY: "LATERAL_ENTRY", PROMOTED: "PROMOTED", NOT_PROMOTED: "NOT_PROMOTED", COMPLETED: "COMPLETED", PENDING: "PENDING", NEEDS_REVIEW: "NEEDS_REVIEW" });
+const finished = new Set([DECISIONS.LATERAL_ENTRY, DECISIONS.PROMOTED, DECISIONS.NOT_PROMOTED, DECISIONS.COMPLETED]);
 const storedStudyYear = (value) => {
   if (value === undefined || value === null || (typeof value === "string" && value.trim() === "")) return null;
   if (typeof value !== "number" && typeof value !== "string") return NaN;
@@ -11,7 +11,8 @@ const storedStudyYear = (value) => {
 };
 const slots = (academic) => Array.from({ length: 5 }, (_, i) => i + 1)
   .filter((slot) => academic?.[`courseId${slot}`])
-  .map((slot) => ({ academicId: textId(academic._id), courseId: textId(academic[`courseId${slot}`]),
+  .map((slot) => ({ academicId: textId(academic._id), acYear: textId(academic.acYear),
+    priorStatus:slot===1 ? academic.pathwayPriorStatus : null, exit: slot===1 ? academic.progressionExit : null, entry: slot===1 ? academic.lateralEntry : null, courseId: textId(academic[`courseId${slot}`]),
     instituteId: textId(academic[`instituteId${slot}`]), slot, year: storedStudyYear(academic[`year${slot}`]), status: academic[`status${slot}`] || "" }));
 
 export function courseProgression(course, courses, context = {}) {
@@ -48,6 +49,23 @@ function classifyEntry(source, targetSlots, course, courses, duplicateSource, co
     return outcome(DECISIONS.NEEDS_REVIEW, "SCHOOL_TARGET_PATH_CONFLICT");
   const possibleIds = new Set([source.courseId, progression.nextCourseId, ...(progression.nextCandidateIds || [])].filter(Boolean));
   const matches = targetSlots.filter((slot) => possibleIds.has(slot.courseId));
+  if (source.exit || (course?.muallama?.destination && targetSlots.some(t =>
+      t.courseId === textId(course.muallama.destination)))) {
+    const e = source.exit;
+    const target = targetSlots.find(t=>t.slot===1 && t.courseId===textId(course?.muallama?.destination));
+    const ok = e && source.status!=="Completed" && target?.entry && !matches.length && context.targetAcademicCount === 1 &&
+      source.slot === 1 && [3,6].includes(sourceYear) && e.fromYear === sourceYear &&
+      e.toYear === sourceYear/3+1 && e.credit === sourceYear/3 && target.year === e.toYear &&
+      ["lateralentry","completed"].includes(normalizeYearEndDecision(target.status)) &&
+      textId(e.sourceAcademicId)===source.academicId && textId(e.targetAcademicId)===target.academicId &&
+      textId(e.sourceAcYear)===source.acYear && textId(e.targetAcYear)===target.acYear &&
+      textId(e.sourceCourseId)===source.courseId && textId(e.targetCourseId)===target.courseId &&
+      ["sourceAcademicId","targetAcademicId","sourceCourseId","targetCourseId","fromYear","toYear","credit","sourceAcYear","targetAcYear"]
+        .every(key=>textId(e[key])===textId(target.entry[key]));
+    if (!ok) return outcome(DECISIONS.NEEDS_REVIEW,"TARGET_PROGRESSION_CONFLICT");
+    return outcome(DECISIONS.LATERAL_ENTRY,"",{targetAcademicId:target.academicId,
+      targetCourseName:context.courseMap.get(target.courseId)?.name || "Muballiga", targetYear:target.year});
+  }
   // A verified repeat uses the same course/year; selecting a next course is irrelevant.
   if (isSchool && context.targetAcademicCount <= 1 && normalizeYearEndDecision(source.status) !== "completed" && matches.length === 1 &&
     matches[0].courseId === source.courseId && matches[0].year === sourceYear &&
@@ -62,14 +80,14 @@ function classifyEntry(source, targetSlots, course, courses, duplicateSource, co
     return outcome(DECISIONS.NEEDS_REVIEW, "SCHOOL_TARGET_PATH_CONFLICT");
   const sourceDecision = normalizeYearEndDecision(source.status);
   if (sourceDecision === "completed") {
-    if (!isFinalYear) return outcome(DECISIONS.NEEDS_REVIEW, "NON_FINAL_COMPLETED");
+    if (!isFinalYear && !(course?.muallama?.destination && [3,6].includes(sourceYear))) return outcome(DECISIONS.NEEDS_REVIEW, "NON_FINAL_COMPLETED");
     if (matches.length) return outcome(DECISIONS.NEEDS_REVIEW, "COMPLETION_TARGET_CONFLICT");
     return outcome(DECISIONS.COMPLETED);
   }
   if (matches.length > 1 || context.targetAcademicCount > 1) return outcome(DECISIONS.NEEDS_REVIEW, "TARGET_DUPLICATE");
   if (matches.length === 1) {
     const target = matches[0];
-    const decision = normalizeYearEndDecision(target.status);
+    const decision = normalizeYearEndDecision(target.status==="Completed" && target.priorStatus ? target.priorStatus : target.status);
     const extra = { targetAcademicId: target.academicId, targetYear: Number.isFinite(target.year) ? target.year : null,
       targetCourseName: courses.find((item) => textId(item._id) === target.courseId)?.name || "" };
     if (decision === "notpromoted" && target.courseId === source.courseId && target.year === sourceYear)
@@ -91,10 +109,10 @@ function classifyEntry(source, targetSlots, course, courses, duplicateSource, co
 }
 
 const emptyCounts = () => ({ totalStudents: 0, processedStudents: 0, pendingStudents: 0, needsReviewStudents: 0,
-  totalEntries: 0, promoted: 0, notPromoted: 0, completed: 0, pending: 0, needsReview: 0, finalYearPending: 0 });
+  totalEntries: 0, lateralEntry: 0, promoted: 0, notPromoted: 0, completed: 0, pending: 0, needsReview: 0, finalYearPending: 0 });
 const addEntry = (counts, entry) => {
   counts.totalEntries++;
-  const field = { PROMOTED: "promoted", NOT_PROMOTED: "notPromoted", COMPLETED: "completed", PENDING: "pending", NEEDS_REVIEW: "needsReview" }[entry.decision];
+  const field = { LATERAL_ENTRY: "lateralEntry", PROMOTED: "promoted", NOT_PROMOTED: "notPromoted", COMPLETED: "completed", PENDING: "pending", NEEDS_REVIEW: "needsReview" }[entry.decision];
   counts[field]++;
   if (entry.isFinalYear === true && !finished.has(entry.decision)) counts.finalYearPending++;
 };

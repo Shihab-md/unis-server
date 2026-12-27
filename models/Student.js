@@ -44,7 +44,7 @@ const studentSchema = new Schema({
 
   feesPaid: { type: Number, index: true, enum: [0, 1], default: 0 },
 
-  active: { type: String, index: true, enum: ["Active", "In-Active", "Transferred", "Graduated", "Discontinued"], default: "Active" },
+  active: { type: String, index: true, enum: ["Active", "In-Active", "Transferred", "Graduated", "Discontinued", "Alumni"], default: "Active" },
   remarks: { type: String },
 
   createdAt: { type: Date, default: Date.now },

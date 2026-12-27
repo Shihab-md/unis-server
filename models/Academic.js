@@ -1,6 +1,14 @@
 import mongoose from "mongoose";
 import { Schema } from "mongoose";
 
+const transition = new Schema({
+  sourceAcademicId: Schema.Types.ObjectId, targetAcademicId: Schema.Types.ObjectId,
+  sourceAcYear: Schema.Types.ObjectId, targetAcYear: Schema.Types.ObjectId,
+  sourceCourseId: Schema.Types.ObjectId, targetCourseId: Schema.Types.ObjectId,
+  fromYear: Number, toYear: Number, credit: Number, grade: String, fee: Number,
+  by: Schema.Types.ObjectId, at: Date,
+}, { _id:false });
+
 const academicSchema = new Schema({
   studentId: { type: Schema.Types.ObjectId, ref: "Student", required: true },
   acYear: { type: Schema.Types.ObjectId, ref: "AcademicYear", required: true },
@@ -55,6 +63,10 @@ const academicSchema = new Schema({
   status5: { type: String },
   grade5: { type: String, trim: true, maxlength: 20 },
 
+  muallamaCompletion: { year:Number, credit:Number, by:Schema.Types.ObjectId, at:Date },
+  pathwayPriorStatus: String,
+  progressionExit: transition,
+  lateralEntry: transition,
   billingRevision: { type: Number, default: 0 },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now },

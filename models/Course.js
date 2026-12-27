@@ -9,6 +9,10 @@ const courseSchema = new Schema({
   fees: { type: Number, required: true },
   years: { type: Number, required: true },
 
+  muallama: { destination: { type: Schema.Types.ObjectId, ref: "Course" },
+    effectiveYear: { type: Schema.Types.ObjectId, ref: "AcademicYear" },
+    effectiveStart: Number, activatedBy: Schema.Types.ObjectId, activatedAt: Date },
+  muallamaSource: { type: Schema.Types.ObjectId, ref: "Course" },
   promotionOrder: { type: Number, index: true },
   
   subject1Code: { type: String, required: true },

@@ -12,7 +12,7 @@ import { getNiswanSchoolFilter } from "../config/organizationPolicy.js";
 import { buildYearEndData, filterYearEndData, textId } from "../utils/studentYearEndPolicy.js";
 
 const fail = (status, code, message) => Object.assign(new Error(message), { status, code });
-const academicFields = "studentId acYear createdAt " + Array.from({ length: 5 }, (_, i) => `instituteId${i + 1} courseId${i + 1} year${i + 1} status${i + 1}`).join(" ");
+const academicFields = "studentId acYear createdAt lateralEntry progressionExit pathwayPriorStatus " + Array.from({ length: 5 }, (_, i) => `instituteId${i + 1} courseId${i + 1} year${i + 1} status${i + 1}`).join(" ");
 const allowedKeys = new Set(["acYear", "schoolId", "supervisorId", "courseId", "status", "decision", "page", "limit"]);
 const optionalId = (value, label) => {
   if (value === undefined || value === "") return "";
@@ -24,7 +24,7 @@ export function parseYearEndFilters(query = {}) {
     throw fail(400, "INVALID_FILTER", "Unsupported report filter.");
   const status = query.status || "", decision = query.decision || "";
   if (typeof status !== "string" || !["", "DONE", "PENDING", "NEEDS_REVIEW", "NO_STUDENTS"].includes(status)) throw fail(400, "INVALID_FILTER", "Invalid report status");
-  if (typeof decision !== "string" || !["", "PROMOTED", "NOT_PROMOTED", "COMPLETED", "PENDING", "NEEDS_REVIEW", "UNRESOLVED"].includes(decision)) throw fail(400, "INVALID_FILTER", "Invalid decision filter");
+  if (typeof decision !== "string" || !["", "LATERAL_ENTRY", "PROMOTED", "NOT_PROMOTED", "COMPLETED", "PENDING", "NEEDS_REVIEW", "UNRESOLVED"].includes(decision)) throw fail(400, "INVALID_FILTER", "Invalid decision filter");
   const integer = (value, fallback, max) => {
     if (value === undefined || value === "") return fallback;
     if (typeof value !== "string" || !/^[1-9]\d*$/.test(value) || Number(value) > max) throw fail(400, "INVALID_FILTER", "Invalid page or limit");
@@ -45,7 +45,7 @@ export async function getStudentYearEndReport(query = {}) {
     AcademicYear.findOne({ acYear: targetLabel }).select("_id acYear active").lean(),
     School.find(getNiswanSchoolFilter()).select("code nameEnglish active supervisorId incharge1Number contactNumber")
       .populate({ path: "supervisorId", select: "supervisorId userId", populate: { path: "userId", select: "name" } }).sort({ code: 1 }).lean(),
-    Course.find({}).select("name type years promotionOrder").sort({ type: 1, name: 1 }).lean(),
+    Course.find({}).select("name type years promotionOrder muallama").sort({ type: 1, name: 1 }).lean(),
     Academic.find({ acYear: current._id }).select(academicFields).lean(),
   ]);
   const schoolIds = schools.map((school) => school._id);
@@ -68,6 +68,11 @@ export async function getStudentYearEndReport(query = {}) {
   const excludedSchools = outOfScopeStudentIds.size ? await School.find({ recordType: "LEGACY_HQ" }).select("_id").lean() : [];
   const excludedSchoolIds = new Set(excludedSchools.map((school) => textId(school._id)));
   const excludedStudentIds = new Set(students.filter((student) => excludedSchoolIds.has(textId(student.schoolId))).map((student) => textId(student._id)));
+  // Apply the duration in force in the year under review.
+  for (const course of courses) if (course.muallama?.destination && yearContext.selectedStart < course.muallama.effectiveStart) {
+    course.years = 3;
+    delete course.muallama;
+  }
   const data = buildYearEndData({ schools, courses, students,
     sourceAcademics: sourceAcademics.filter((doc) => !excludedStudentIds.has(textId(doc.studentId))), targetAcademics,
     pendingFeeStudentIds: new Set(pendingIds.map(textId)), targetYearExists: Boolean(target),
@@ -119,9 +124,9 @@ export function yearEndStudentDetails(report) {
   for (const entry of entries) {
     const key = entry.courseId || "MISSING";
     if (!groups.has(key)) groups.set(key, { courseId: entry.courseId, courseName: entry.courseName, entries: 0,
-      promoted: 0, notPromoted: 0, completed: 0, pending: 0, needsReview: 0 });
+      lateralEntry: 0, promoted: 0, notPromoted: 0, completed: 0, pending: 0, needsReview: 0 });
     const group = groups.get(key); group.entries++;
-    group[{ PROMOTED: "promoted", NOT_PROMOTED: "notPromoted", COMPLETED: "completed", PENDING: "pending", NEEDS_REVIEW: "needsReview" }[entry.decision]]++;
+    group[{ LATERAL_ENTRY: "lateralEntry", PROMOTED: "promoted", NOT_PROMOTED: "notPromoted", COMPLETED: "completed", PENDING: "pending", NEEDS_REVIEW: "needsReview" }[entry.decision]]++;
   }
   return { entries, courses: [...groups.values()] };
 }

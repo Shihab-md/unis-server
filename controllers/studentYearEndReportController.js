@@ -55,7 +55,7 @@ export async function exportStudentYearEndReport(req, res) {
       { Field: "Students excluded by status (all Niswans)", Value: report.globalSummary.statusExcludedStudents || 0 },
       { Field: "Students excluded by status (filtered scope)", Value: report.summary.statusExcludedStudents || 0 },
       { Field: "Course entries excluded by status (filtered scope)", Value: report.summary.statusExcludedEntries || 0 },
-      { Field: "Status exclusion rule", Value: "Unresolved entries for In-Active, Transferred, Discontinued, Graduated and Alumni students are excluded. Verified Promoted, Not Promoted and Completed decisions remain. The exclusion student count can overlap with processed students who have a retained decision in another course; do not add it to workload totals." },
+      { Field: "Status exclusion rule", Value: "Unresolved entries for In-Active, Transferred, Discontinued, Graduated and Alumni students are excluded. Verified Promoted, Lateral Entry, Not Promoted and Completed decisions remain. The exclusion student count can overlap with processed students who have a retained decision in another course; do not add it to workload totals." },
       { Field: "Status exclusion scope", Value: "The separate sheet follows Niswan, Supervisor and Course filters, independently of status and decision filters. Students without a selected-year academic record are not scanned for historical status exclusions." },
       { Field: "School-course path rule", Value: "Read-only inference from exact school-course family labels and recorded institutes. Repeated source orders across paths do not block the report. Missing, ambiguous or conflicting next steps require review. Course masters and promotion actions are unchanged." },
       { Field: "Later-year admission scope", Value: "Confirmed new admissions after the selected source year are outside that year's counts. The separate sheet shows each actual admission year and follows Niswan, Supervisor and Course filters; selected-year status/decision filters do not apply to it." },
@@ -68,7 +68,7 @@ export async function exportStudentYearEndReport(req, res) {
       "Supervisor ID": row.supervisorCode, Supervisor: row.supervisorName, Contact: row.contact,
       Students: row.totalStudents, "Fully Processed": row.processedStudents, "Pending Students": row.pendingStudents,
       "Needs Review Students": row.needsReviewStudents, "Final-Year Decisions Pending": row.finalYearPending,
-      "Course Entries": row.totalEntries, Promoted: row.promoted, "Not Promoted": row.notPromoted, Completed: row.completed,
+      "Course Entries": row.totalEntries, Promoted: row.promoted, "Not Promoted": row.notPromoted, Completed: row.completed, "Lateral Entry": row.lateralEntry,
       "Pending Entries": row.pending, "Needs Review Entries": row.needsReview, Status: row.status, "All Courses Status": row.allCoursesStatus }));
     const studentRows = entries.map((entry) => ({ "Niswan Code": entry.schoolCode, Niswan: entry.schoolName,
       "Student ID": entry.rollNumber || "-", "Roll Number": entry.rollNumber || "-", "Student Name": entry.studentName,
@@ -85,7 +85,7 @@ export async function exportStudentYearEndReport(req, res) {
     }));
     return sendXLSXMulti(res, `Student_Year_End_${report.academicYear.label}`, [
       { name: "Report Info", rows: metadata }, { name: "Niswans", rows }, { name: "Course Decisions", rows: courses.map((course) => ({ Course: course.courseName || "Course details missing", Entries: course.entries,
-        Promoted: course.promoted, "Not Promoted": course.notPromoted, Completed: course.completed, Pending: course.pending, "Needs Review": course.needsReview })) },
+        Promoted: course.promoted, "Not Promoted": course.notPromoted, Completed: course.completed, "Lateral Entry": course.lateralEntry, Pending: course.pending, "Needs Review": course.needsReview })) },
       { name: "Student Decisions", rows: studentRows },
       { name: "Later-Year Admissions", rows: futureRows },
       { name: "Status Exclusions", rows: report.excludedByStatus.map((entry) => ({ "Niswan Code": entry.schoolCode, Niswan: entry.schoolName,
