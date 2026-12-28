@@ -1,3 +1,4 @@
+import { loadSchoolLookup } from "../services/schoolLookupService.js";
 import { optionalRedis } from "../services/activeEnrollment.js";
 import Employee from "../models/Employee.js"
 import Supervisor from "../models/Supervisor.js"
@@ -81,11 +82,7 @@ const loadCache = async () => {
                 .populate({ path: "userId", select: "name" })
                 .lean(),
 
-            School.find(getNiswanSchoolFilter())
-                .sort({ code: 1 })
-                .select("_id code nameEnglish districtStateId active")
-                .populate({ path: "districtStateId", select: "district state" })
-                .lean(),
+            loadSchoolLookup(),
 
             //AcademicYear.find({ active: { $ne: "In-Active" } })
             AcademicYear.find()
