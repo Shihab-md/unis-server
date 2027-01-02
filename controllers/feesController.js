@@ -6,37 +6,42 @@ import FeeInvoice from "../models/FeeInvoice.js";
 import PaymentBatch from "../models/PaymentBatch.js";
 import PaymentBatchItem from "../models/PaymentBatchItem.js";
 import { getNextNumber } from "./commonController.js";
-import { getActiveAcademicYearIdFromCache } from "./academicYearController.js";
+import AcademicYear from "../models/AcademicYear.js";
+import { resolveAcademicYearSelection } from "../utils/academicYearSelection.js";
 
 import { findAcademicYearBatchIds, scopeBatchesToAcademicYear } from "../utils/paymentBatchAcademicYear.js";
 
 const isObjectId = (v) => mongoose.Types.ObjectId.isValid(String(v));
 
+const yearMismatch = () => Object.assign(
+  new Error("All invoices must belong to the selected academic year. Create a separate batch for each year."),
+  { status: 400, code: "BATCH_YEAR_MISMATCH" }
+);
+
+async function paymentYear(yearId) {
+  if (typeof yearId !== "string" || !isObjectId(yearId)) throw yearMismatch();
+  return (await resolveAcademicYearSelection(yearId)).selected;
+}
+
 export const listDueInvoicesForSchool = async (req, res) => {
   try {
     console.log("listDueInvoicesForSchool called");
-    const { schoolId, status } = req.params;
-
-    const q = {};
-    if (schoolId) q.schoolId = schoolId;
-    // const acYear = await getActiveAcademicYearIdFromCache();
-
-    const dueStatuses = ["ISSUED", "PARTIAL"];
-    q.status = status ? status : { $in: dueStatuses };
-    q.balance = { $gt: 0 };
-
-    const isDueListing = !status || dueStatuses.includes(status);
-    if (isDueListing) {
-      const lockedInvoiceIds = await PaymentBatchItem.distinct("invoiceId", {
-        schoolId,
-        // acYear,
-        status: "PENDING_APPROVAL",
-      });
-
-      if (lockedInvoiceIds?.length) {
-        q._id = { $nin: lockedInvoiceIds };
-      }
+    const { schoolId, acYear } = req.params;
+    if (!isObjectId(schoolId)) {
+      return res.status(400).json({ success: false, error: "Invalid schoolId" });
     }
+    const year = await paymentYear(acYear);
+    const q = {
+      schoolId, acYear: year._id,
+      status: { $in: ["ISSUED", "PARTIAL"] },
+      balance: { $gt: 0 },
+    };
+
+    // Pending links can predate year filtering. Do not rely on the old batch header.
+    const lockedInvoiceIds = await PaymentBatchItem.distinct("invoiceId", {
+      schoolId, status: "PENDING_APPROVAL",
+    });
+    if (lockedInvoiceIds.length) q._id = { $nin: lockedInvoiceIds };
 
     const invoicesRaw = await FeeInvoice.find(q)
       .select("invoiceNo schoolId studentId userId acYear courseId courseNamesText total paidTotal balance status createdAt source")
@@ -69,6 +74,7 @@ export const listDueInvoicesForSchool = async (req, res) => {
     console.log(e);
     return res.status(e.status || 500).json({
       success: false,
+      ...(e.code === "BATCH_YEAR_MISMATCH" ? { code: e.code } : {}),
       error: e.message || "server error",
     });
   }
@@ -81,7 +87,7 @@ export const createPaymentBatch = async (req, res) => {
   try {
     const {
       schoolId,
-      //acYear: bodyAcYear, // optional from UI
+      acYear: requestedYear,
       mode = "bank",
       referenceNo = "",
 
@@ -90,15 +96,8 @@ export const createPaymentBatch = async (req, res) => {
       items,
     } = req.body || {};
 
-    // decide batch-level acYear
-    //const activeAcYear = await getActiveAcademicYearIdFromCache();
-    const batchAcYear = await getActiveAcademicYearIdFromCache(); //isObjectId(bodyAcYear) ? bodyAcYear : activeAcYear;
-
-    if (!isObjectId(schoolId) || !isObjectId(batchAcYear)) {
-      return res.status(400).json({
-        success: false,
-        error: "Invalid schoolId/acYear",
-      });
+    if (typeof schoolId !== "string" || !isObjectId(schoolId)) {
+      return res.status(400).json({ success: false, error: "Invalid schoolId" });
     }
 
     if (!Array.isArray(items) || items.length === 0) {
@@ -113,6 +112,13 @@ export const createPaymentBatch = async (req, res) => {
       return res.status(200).json({success:true, replay:true,
         batchId:checked.replay._id,batchNo:checked.replay.batchNo});
     }
+    // Older clients without a year may submit only invoices from the unique active year.
+    // An explicitly supplied blank, unknown or malformed year never falls back.
+    const year = requestedYear === undefined
+      ? (await resolveAcademicYearSelection()).active
+      : await paymentYear(requestedYear);
+    const batchAcYear = year._id;
+
     const paidDateObj = paidDate ? new Date(paidDate) : new Date();
     if (Number.isNaN(paidDateObj.getTime())) {
       return res.status(400).json({
@@ -127,7 +133,13 @@ export const createPaymentBatch = async (req, res) => {
     const seenInvoiceIds = new Set();
 
     for (const it of items) {
-      if (!it) continue;
+      if (!it || typeof it !== "object") {
+        return res.status(400).json({ success: false, error: "Invalid invoice item" });
+      }
+      if (it.acYear !== undefined) {
+        const claimedYear = it.acYear?._id ?? it.acYear;
+        if (typeof claimedYear !== "string" || claimedYear.toLowerCase() !== String(batchAcYear)) throw yearMismatch();
+      }
 
       const invoiceId = it.invoiceId;
       const studentId =
@@ -204,6 +216,8 @@ export const createPaymentBatch = async (req, res) => {
         });
       }
 
+      if (String(inv.acYear) !== String(batchAcYear)) throw yearMismatch();
+
       if (inv.status === "CANCELLED") {
         return res.status(400).json({
           success: false,
@@ -232,13 +246,15 @@ export const createPaymentBatch = async (req, res) => {
         });
       }
 
-      // ✅ set actual invoice acYear here
-      it.acYear = inv.acYear;
     }
 
     let batchDoc;
 
     await session.withTransaction(async () => {
+      // Recheck on each transaction attempt, before numbering or binding the proof.
+      const yearFilter = { _id: batchAcYear, acYear: year.acYear };
+      if (requestedYear === undefined) yearFilter.active = "Active";
+      if (!(await AcademicYear.exists(yearFilter).session(session))) throw yearMismatch();
       const currentInvoices = await lockBillingInvoices(invoiceIds, session);
       const currentMap = new Map(currentInvoices.map((invoice) => [String(invoice._id), invoice]));
       const pending = await PaymentBatchItem.exists({ invoiceId: { $in: invoiceIds }, status: "PENDING_APPROVAL" }).session(session);
@@ -246,9 +262,9 @@ export const createPaymentBatch = async (req, res) => {
       for (const item of normalizedItems) {
         const invoice = currentMap.get(String(item.invoiceId));
         if (!invoice || String(invoice.schoolId) !== String(schoolId) || String(invoice.studentId) !== String(item.studentId)) failBilling("BILL_REVIEW");
+        if (String(invoice.acYear) !== String(batchAcYear)) throw yearMismatch();
         if (!["ISSUED", "PARTIAL"].includes(invoice.status) || Number(item.amount) > Number(invoice.balance) || Number(invoice.balance) <= 0) failBilling("BILL_STALE");
         item.allocations = invoicePaymentAllocations(invoice, item.amount, item.allocations);
-        item.acYear = invoice.acYear;
       }
       const batchNo = await getNextNumber({
         name: "Batch",
@@ -288,7 +304,7 @@ export const createPaymentBatch = async (req, res) => {
       const itemDocs = normalizedItems.map((it) => ({
         batchId: batchDoc._id,
         schoolId,
-        acYear: it.acYear, // ✅ already normalized from invoice
+        acYear: batchAcYear,
         invoiceId: it.invoiceId,
         studentId: it.studentId,
         amount: it.amount,
@@ -309,6 +325,7 @@ export const createPaymentBatch = async (req, res) => {
     console.log(e);
     return res.status(e.status || 500).json({
       success: false,
+      ...(e.code === "BATCH_YEAR_MISMATCH" ? { code: e.code } : {}),
       error: e.message || "server error",
     });
   } finally {

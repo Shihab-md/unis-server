@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { resolveAcademicYearSelection } from "../utils/academicYearSelection.js";
 import { lockBillingInvoices, adjustInvoiceAccount, recordInvoicePayment, ensureInvoicePaymentStore } from "../services/invoiceAccountService.js";
 import { invoicePaise, invoicePaymentAllocations } from "../utils/invoiceBillingPolicy.js";
 import mongoose from "mongoose";
@@ -420,12 +422,80 @@ export const createMigrationBatchesFromInvoicesAllSchools = async (req, res) => 
   }
 };
 
+// A year selects whole batches, never a subset of their payment items.
+// Old header and item years can differ from the underlying invoices.
+const keyOf = value => String(value?._id ?? value ?? "");
+const reviewConflict = () => Object.assign(
+  new Error("Batch changed or needs review. Refresh and review the entire batch."), { status: 409 }
+);
+
+function batchReview(batch, items) {
+  const byYear = new Map();
+  let valid = items.length > 0 && items.length === batch.itemCount;
+  let total = 0;
+  const rows = items.map(item => {
+    const invoice = item.invoiceId;
+    const year = keyOf(invoice?.acYear);
+    const amount = Math.round(item.amount * 100);
+    if (!year || !Number.isSafeInteger(amount) || amount <= 0 ||
+        keyOf(invoice?.schoolId) !== keyOf(batch.schoolId) ||
+        keyOf(item.schoolId) !== keyOf(batch.schoolId) ||
+        !keyOf(item.studentId) || keyOf(item.studentId) !== keyOf(invoice?.studentId) ||
+        item.status !== "PENDING_APPROVAL") valid = false;
+    total += amount;
+    if (year) {
+      const group = byYear.get(year) || { id: year, count: 0, paise: 0 };
+      group.count++;
+      group.paise += amount;
+      byYear.set(year, group);
+    }
+    return [keyOf(item), keyOf(invoice), keyOf(item.studentId), year, amount, item.status];
+  });
+  if (total !== Math.round(batch.totalAmount * 100)) valid = false;
+  const years = [...byYear.values()].sort((a, b) => a.id.localeCompare(b.id));
+  // Bind the review to the same invoice links and amounts, regardless of query order.
+  const version = createHash("sha256").update(JSON.stringify([
+    keyOf(batch), keyOf(batch.schoolId), batch.totalAmount, batch.itemCount,
+    batch.proofDriveFileId, batch.proofUrl, rows.sort((a, b) => a[0].localeCompare(b[0])),
+  ])).digest("hex");
+  return { years, valid, version };
+}
+
+async function reviewItems(batchIds, session = null) {
+  const rows = await PaymentBatchItem.find({ batchId: { $in: batchIds } })
+    .select("batchId schoolId invoiceId studentId amount status")
+    .session(session)
+    .populate({ path: "invoiceId", select: "acYear schoolId studentId", options: { session } })
+    .lean();
+  const byBatch = new Map();
+  for (const row of rows) {
+    const id = keyOf(row.batchId);
+    if (!byBatch.has(id)) byBatch.set(id, []);
+    byBatch.get(id).push(row);
+  }
+  return byBatch;
+}
+
+async function checkBatchReview(batch, review, session) {
+  const grouped = await reviewItems([batch._id], session);
+  const current = batchReview(batch, grouped.get(keyOf(batch)) || []);
+  const mixed = current.years.length > 1;
+  // Existing single-year clients may still post without a review.
+  if (!mixed && review === undefined && current.valid) return;
+  if (!current.valid || review?.version !== current.version ||
+      !current.years.some(y => y.id === review?.acYear) ||
+      (mixed && review?.confirmWholeBatch !== true)) throw reviewConflict();
+}
+
 export const listPendingBatches = async (req, res) => {
   try {
     const { schoolId, acYear, status = "PENDING_APPROVAL" } = req.query;
     const q = { status };
     if (schoolId) q.schoolId = schoolId;
-    if (acYear) q.acYear = acYear;
+    const scoped = status === "PENDING_APPROVAL" && acYear !== undefined;
+    if (scoped && !acYear) return res.status(400).json({ success: false, error: "Invalid academic year" });
+    const calendar = scoped ? await resolveAcademicYearSelection(acYear === "active" ? "" : acYear) : null;
+    if (!scoped && acYear) q.acYear = acYear;
 
     const batches = await PaymentBatch.find(q)
       // ✅ include drive proof fields in list response
@@ -443,6 +513,25 @@ export const listPendingBatches = async (req, res) => {
       .populate({ path: "acYear", select: "acYear" })
       .lean();
 
+    if (calendar) {
+      const selectedAcademicYearId = keyOf(calendar.selected);
+      const academicYears = calendar.years.map(({ _id, acYear, active }) => ({ _id, acYear, active }));
+      const configured = new Set(academicYears.map(keyOf));
+      const grouped = await reviewItems(batches.map(b => b._id));
+      const matches = [];
+      let unresolvedCount = 0;
+      for (const batch of batches) {
+        const review = batchReview(batch, grouped.get(keyOf(batch)) || []);
+        if (review.years.some(y => !configured.has(y.id))) review.valid = false;
+        if (!review.valid) unresolvedCount++;
+        if (review.years.some(y => y.id === selectedAcademicYearId)) {
+          matches.push({ ...batch, review });
+        }
+      }
+      return res.status(200).json({
+        success: true, selectedAcademicYearId, academicYears, unresolvedCount, batches: matches,
+      });
+    }
     return res.status(200).json({ success: true, batches });
   } catch (e) {
     console.log(e);
@@ -475,7 +564,7 @@ export const getBatchDetails = async (req, res) => {
     }
 
     const rawItems = await PaymentBatchItem.find({ batchId })
-      .select("batchId invoiceId studentId amount status allocations createdAt")
+      .select("batchId schoolId invoiceId studentId amount status allocations createdAt")
       .populate([
         {
           path: "studentId",
@@ -484,7 +573,7 @@ export const getBatchDetails = async (req, res) => {
         },
         {
           path: "invoiceId",
-          select: "invoiceNo courseId courseNamesText acYear total status source balance",
+          select: "invoiceNo courseId courseNamesText acYear total status source balance schoolId studentId",
           populate: [
             { path: "courseId", select: "name type" },
             { path: "acYear", select: "acYear" },
@@ -493,6 +582,7 @@ export const getBatchDetails = async (req, res) => {
       ])
       .lean();
 
+    if (batch.status === "PENDING_APPROVAL") batch.review = batchReview(batch, rawItems);
     const groupedMap = new Map();
 
     for (const item of rawItems) {
@@ -764,6 +854,7 @@ export const approveBatch = async (req, res) => {
         if (!batch) throw Object.assign(new Error("Batch not found"), { status: 404 });
         if (batch.status !== "PENDING_APPROVAL") throw Object.assign(new Error("Batch is not pending"), { status: 409 });
 
+        await checkBatchReview(batch, req.body?.review, session);
         const receiptNumber = await getNextNumber({
           name: "Receipt",
           prefix: "RCPT",
@@ -904,6 +995,7 @@ export const rejectBatch = async (req, res) => {
       if (!batch) throw new Error("Batch not found");
       if (batch.status !== "PENDING_APPROVAL") throw new Error("Batch is not pending");
 
+      await checkBatchReview(batch, req.body?.review, session);
       batch.status = "REJECTED";
       batch.rejectedReason = reason || "Rejected";
       batch.approvedBy = req.user._id;
@@ -920,7 +1012,7 @@ export const rejectBatch = async (req, res) => {
     return res.status(200).json({ success: true, message: "Batch rejected" });
   } catch (e) {
     console.log(e);
-    return res.status(500).json({ success: false, error: e.message || "server error" });
+    return res.status(e.status || 500).json({ success: false, error: e.message || "server error" });
   } finally {
     await session.endSession();
   }

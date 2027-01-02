@@ -539,7 +539,9 @@ const addStudent = async (req, res) => {
     let finalFees1Val = Number(fees1 ? fees1 : "0") - Number(discount1 ? discount1 : "0");
     let finalFees2Val = Number(fees2 ? fees2 : "0") - Number(discount2 ? discount2 : "0");
     let finalFees3Val = Number(fees3 ? fees3 : "0") - Number(discount3 ? discount3 : "0");
-    let finalFees4Val = Number(fees4 ? fees4 : "0") - Number(discount4 ? discount4 : "0");
+    const hasIhsPrice = fees4 != null && String(fees4).trim() !== "";
+    const ihsPrice = hasIhsPrice ? Number(fees4) : 0;
+    const finalFees4Val = ihsPrice - Number(discount4 ? discount4 : "0");
     let finalFees5Val = Number(fees5 ? fees5 : "0") - Number(discount5 ? discount5 : "0");
 
     if (![finalFees1Val, finalFees2Val, finalFees3Val, finalFees4Val, finalFees5Val].every((value) => Number.isFinite(value) && value >= 0)) {
@@ -570,6 +572,26 @@ const addStudent = async (req, res) => {
     const session = admissionSession;
     await checkAdmissionYear(safeAcYear, session);
     if (courseId1) await validateEntryYear(courseId1,year1,session);
+    if (courseId4) {
+      // A missing client price is safe only for a confirmed free IHS course.
+      // Verify inside the admission transaction, including on retries.
+      const ihs = isObjectId(courseId4)
+        ? await Course.findById(courseId4).select("type fees").session(session).lean()
+        : null;
+      const price = ihs?.fees;
+      if (ihs?.type !== "Islamic Home Science" ||
+          !["number", "string"].includes(typeof price) || !String(price).trim() ||
+          !Number.isFinite(Number(price)) || Number(price) < 0) {
+        throw Object.assign(new Error("Islamic Home Science course setup is incomplete. Please contact HQ."), {
+          code: "IHS_PRICE_UNAVAILABLE", status: 400,
+        });
+      }
+      if (ihsPrice !== Number(price)) {
+        throw Object.assign(new Error("Islamic Home Science price changed. Reload the form and reselect the course."), {
+          code: "IHS_PRICE_CHANGED", status: 409,
+        });
+      }
+    }
     const secondaryIds=[courseId2,courseId3,courseId4,courseId5].map(normalizeObjectIdValue).filter(isObjectId);
     if (secondaryIds.length && await Course.exists({_id:{$in:secondaryIds},
       $or:[{"muallama.destination":{$exists:true}},{muallamaSource:{$exists:true}}]}).session(session))
@@ -662,7 +684,7 @@ const addStudent = async (req, res) => {
       courseId4,
       refNumber4,
       year4,
-      fees4,
+      fees4: courseId4 ? ihsPrice : fees4,
       discount4,
       finalFees4: finalFees4Val,
       status4: instituteId4 && courseId4 ? "Admission" : null,
@@ -736,6 +758,9 @@ const addStudent = async (req, res) => {
     });
   } catch (error) {
     if (error.code === "ACTIVE_YEAR_CHANGED") return staleAdmission(res, error);
+    if (error.code === "IHS_PRICE_UNAVAILABLE" || error.code === "IHS_PRICE_CHANGED") {
+      return res.status(error.status).json({ success: false, code: error.code, error: error.message });
+    }
     if (billingCommitted) {
       console.error("[admission] post-save operation failed", { code: error?.code, name: error?.name });
       return res.status(200).json({ success: true, message: "Student created.", studentId: savedStudent._id,
